@@ -9,7 +9,7 @@
 ## v0.2.0 webhook alerts (unreleased, branch feat/v0.2.0-alerts)
 
 - [x] (a) Config (`alerts` object, off by default), private secret file loading, destination validation, locked-down POST-only client with dial-time address policy and payload builders. Nothing wired into polling; nothing sent.
-- [ ] (b) State tracking by stable monitor identity (up/down changes only, outage grouping).
+- [x] (b) In-memory decision engine (`internal/alerts/engine.go`): stable identity by `monitor_id` (fallback type+name, unprovable identity changes never alert), silent baselines, pending/maintenance/unknown keep last definite state, 2-failure instance outage with one unreachable and one recovery event, stable ordering. Inert poller `Observer` hook, nil unless alerts are enabled; events are discarded until (c).
 - [ ] (c) Delivery worker: bounded queue, retries, per-period cap, text neutralization, "alerts failing" status, CLI test command.
 - [ ] (d) User documentation and audit snapshot of alert settings.
 

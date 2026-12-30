@@ -33,6 +33,9 @@ type Options struct {
 	InitialStagger time.Duration // optional max random initial delay per instance
 	Now            func() time.Time
 	Logger         *slog.Logger
+	// Observer, if set, is called after every recorded poll result. It is nil
+	// unless alerts are enabled. ok is false for failed polls (monitors nil).
+	Observer func(instance string, at time.Time, ok bool, monitors []metrics.Monitor)
 }
 
 type targetRunner struct {
@@ -50,6 +53,7 @@ type Poller struct {
 	initialStagger time.Duration
 	now            func() time.Time
 	logger         *slog.Logger
+	observer       func(instance string, at time.Time, ok bool, monitors []metrics.Monitor)
 }
 
 // New constructs a Poller for targets writing into store.
@@ -89,6 +93,7 @@ func New(store *state.Store, targets []Target, opts Options) *Poller {
 		initialStagger: max(0, opts.InitialStagger),
 		now:            nowFn,
 		logger:         logger,
+		observer:       opts.Observer,
 	}
 }
 
@@ -159,7 +164,7 @@ func (p *Poller) pollOne(ctx context.Context, runner *targetRunner) {
 			return
 		}
 		errClass := httpclient.ErrorClassOf(err)
-		p.store.RecordFailure(runner.target.Name, p.now(), errClass)
+		p.recordFailure(runner.target.Name, errClass)
 		p.logger.Warn("poll failed",
 			slog.String("instance", runner.target.Name),
 			slog.String("error_class", errClass),
@@ -170,20 +175,32 @@ func (p *Poller) pollOne(ctx context.Context, runner *targetRunner) {
 
 	parsed := metrics.ParseWithStats(body)
 	if parsed.LimitExceeded {
-		p.store.RecordFailure(runner.target.Name, p.now(), state.MetricsLimitError)
+		p.recordFailure(runner.target.Name, state.MetricsLimitError)
 		return
 	}
 	if !parsed.HasStatusMetric {
-		p.store.RecordFailure(runner.target.Name, p.now(), "unsupported_metrics")
+		p.recordFailure(runner.target.Name, "unsupported_metrics")
 		return
 	}
-	p.store.RecordSuccess(runner.target.Name, p.now(), parsed.Monitors)
+	at := p.now()
+	p.store.RecordSuccess(runner.target.Name, at, parsed.Monitors)
+	if p.observer != nil {
+		p.observer(runner.target.Name, at, true, parsed.Monitors)
+	}
 	p.logger.Debug("poll succeeded",
 		slog.String("instance", runner.target.Name),
 		slog.Int("monitors", len(parsed.Monitors)),
 		slog.Int("skipped_lines", parsed.SkippedLines),
 		slog.Duration("duration", p.now().Sub(start)),
 	)
+}
+
+func (p *Poller) recordFailure(instance, errClass string) {
+	at := p.now()
+	p.store.RecordFailure(instance, at, errClass)
+	if p.observer != nil {
+		p.observer(instance, at, false, nil)
+	}
 }
 
 func randomDuration(maxDur time.Duration) time.Duration {

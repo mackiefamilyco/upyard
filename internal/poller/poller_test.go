@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -240,5 +241,26 @@ func TestMetricsCompatibility(t *testing.T) {
 		if got := store.Snapshot(time.Now()).Instances[0].LastErrorClass; got != want {
 			t.Errorf("class %q want %q", got, want)
 		}
+	}
+}
+
+type observerFetcher struct {
+	body []byte
+	err  error
+}
+
+func (f observerFetcher) FetchMetrics(context.Context) ([]byte, error) { return f.body, f.err }
+
+func TestObserverCalledOnSuccessAndFailure(t *testing.T) {
+	var got []bool
+	obs := func(_ string, _ time.Time, ok bool, _ []metrics.Monitor) { got = append(got, ok) }
+	body := []byte("# HELP monitor_status s\n# TYPE monitor_status gauge\nmonitor_status{monitor_id=\"1\",monitor_name=\"demo\",monitor_type=\"http\"} 1\n")
+	store := state.NewStore([]state.InstanceMeta{{Name: "A"}, {Name: "B"}}, time.Minute, 5)
+	p := New(store, []Target{{Name: "A", Fetcher: observerFetcher{body: body}}}, Options{Observer: obs})
+	p.PollAllOnce(context.Background())
+	p2 := New(store, []Target{{Name: "B", Fetcher: observerFetcher{err: errors.New("boom")}}}, Options{Observer: obs})
+	p2.PollAllOnce(context.Background())
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("observer calls = %v", got)
 	}
 }

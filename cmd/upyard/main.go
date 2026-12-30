@@ -28,12 +28,14 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/mackiefamilyco/upyard/internal/alerts"
 	"github.com/mackiefamilyco/upyard/internal/audit"
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/authstore"
 	"github.com/mackiefamilyco/upyard/internal/config"
 	"github.com/mackiefamilyco/upyard/internal/httpclient"
 	"github.com/mackiefamilyco/upyard/internal/mcp"
+	"github.com/mackiefamilyco/upyard/internal/metrics"
 	"github.com/mackiefamilyco/upyard/internal/poller"
 	"github.com/mackiefamilyco/upyard/internal/secret"
 	"github.com/mackiefamilyco/upyard/internal/state"
@@ -1110,6 +1112,7 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 	p := poller.New(store, targets, poller.Options{
 		Interval: cfg.PollInterval,
 		Logger:   logger,
+		Observer: alertObserver(cfg.Alerts.Enabled),
 	})
 
 	var sharedMCPHandler http.Handler
@@ -1627,4 +1630,17 @@ func safeConfigError(err error) string {
 		message = strings.ReplaceAll(message, pathErr.Error(), pathErr.Err.Error())
 	}
 	return regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'[^']*'`).ReplaceAllString(message, "[redacted]")
+}
+
+// alertObserver returns the poller hook feeding the alert decision engine, or
+// nil (fully inert) when alerts are disabled. Decisions are not delivered yet:
+// events are discarded until the delivery worker exists.
+func alertObserver(enabled bool) func(string, time.Time, bool, []metrics.Monitor) {
+	if !enabled {
+		return nil
+	}
+	engine := alerts.NewEngine()
+	return func(instance string, at time.Time, ok bool, monitors []metrics.Monitor) {
+		_ = engine.Observe(alerts.Observation{Instance: instance, At: at, OK: ok, Monitors: monitors})
+	}
 }
