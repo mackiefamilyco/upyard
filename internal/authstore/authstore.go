@@ -217,9 +217,12 @@ func Parse(data []byte) (*Document, error) {
 	seen := make(map[string]struct{}, len(rawUsers))
 	users := make([]User, 0, len(rawUsers))
 	for i, ru := range rawUsers {
-		u, err := parseUser(ru)
+		u, badZone, err := parseUser(ru)
 		if err != nil {
 			return nil, fmt.Errorf("auth store users[%d]: %w", i, err)
+		}
+		if badZone != nil {
+			warnInvalidStoredTimezone(i, *badZone)
 		}
 		if _, dup := seen[u.Username]; dup {
 			return nil, fmt.Errorf("auth store users[%d]: duplicate username %q", i, u.Username)
@@ -246,45 +249,50 @@ func Parse(data []byte) (*Document, error) {
 	}, nil
 }
 
-func parseUser(data []byte) (User, error) {
+// parseUser parses one user object. An unsupported stored "timezone" string is
+// a soft field: the user loads with the explicit "UTC" zone and the offending
+// value is returned in badZone so the caller can warn. Every other problem is
+// a hard error.
+func parseUser(data []byte) (User, *string, error) {
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
-		return User{}, fmt.Errorf("invalid user object: %w", err)
+		return User{}, nil, fmt.Errorf("invalid user object: %w", err)
 	}
 	if rawMap == nil {
-		return User{}, errors.New("user entry must be a JSON object")
+		return User{}, nil, errors.New("user entry must be a JSON object")
 	}
 
 	nameRaw, ok := rawMap["username"]
 	if !ok {
-		return User{}, errors.New("missing \"username\"")
+		return User{}, nil, errors.New("missing \"username\"")
 	}
 	var username string
 	if err := json.Unmarshal(nameRaw, &username); err != nil {
-		return User{}, fmt.Errorf("invalid \"username\": %w", err)
+		return User{}, nil, fmt.Errorf("invalid \"username\": %w", err)
 	}
 	if err := ValidateUsername(username); err != nil {
-		return User{}, err
+		return User{}, nil, err
 	}
 
 	u := User{
 		Username: username,
 	}
+	var bad *string
 
 	if pwRaw, exists := rawMap["password"]; exists && !isJSONNull(pwRaw) {
 		pw, err := parsePassword(pwRaw)
 		if err != nil {
-			return User{}, fmt.Errorf("password: %w", err)
+			return User{}, nil, fmt.Errorf("password: %w", err)
 		}
 		u.Password = pw
 	} else {
-		return User{}, errors.New("missing \"password\" credential")
+		return User{}, nil, errors.New("missing \"password\" credential")
 	}
 
 	if mcpRaw, exists := rawMap["must_change_password"]; exists && !isJSONNull(mcpRaw) {
 		var mustChange bool
 		if err := json.Unmarshal(mcpRaw, &mustChange); err != nil {
-			return User{}, fmt.Errorf("invalid \"must_change_password\" field: %w", err)
+			return User{}, nil, fmt.Errorf("invalid \"must_change_password\" field: %w", err)
 		}
 		u.MustChangePassword = mustChange
 	}
@@ -293,7 +301,7 @@ func parseUser(data []byte) (User, error) {
 		if !isJSONNull(pkRaw) {
 			var arr []json.RawMessage
 			if err := json.Unmarshal(pkRaw, &arr); err != nil {
-				return User{}, fmt.Errorf("invalid \"passkeys\" field: %w", err)
+				return User{}, nil, fmt.Errorf("invalid \"passkeys\" field: %w", err)
 			}
 		}
 		u.Passkeys = cloneRaw(pkRaw)
@@ -303,7 +311,7 @@ func parseUser(data []byte) (User, error) {
 		if !isJSONNull(totpRaw) {
 			var obj map[string]json.RawMessage
 			if err := json.Unmarshal(totpRaw, &obj); err != nil {
-				return User{}, fmt.Errorf("invalid \"totp\" field: %w", err)
+				return User{}, nil, fmt.Errorf("invalid \"totp\" field: %w", err)
 			}
 		}
 		u.TOTP = cloneRaw(totpRaw)
@@ -313,7 +321,7 @@ func parseUser(data []byte) (User, error) {
 		if !isJSONNull(rcRaw) {
 			var arr []json.RawMessage
 			if err := json.Unmarshal(rcRaw, &arr); err != nil {
-				return User{}, fmt.Errorf("invalid \"recovery_codes\" field: %w", err)
+				return User{}, nil, fmt.Errorf("invalid \"recovery_codes\" field: %w", err)
 			}
 		}
 		u.RecoveryCodes = cloneRaw(rcRaw)
@@ -322,14 +330,18 @@ func parseUser(data []byte) (User, error) {
 	if tzRaw, exists := rawMap["timezone"]; exists && !isJSONNull(tzRaw) {
 		var zone string
 		if err := json.Unmarshal(tzRaw, &zone); err != nil {
-			return User{}, fmt.Errorf("invalid \"timezone\" field: %w", err)
+			return User{}, nil, fmt.Errorf("invalid \"timezone\" field: %w", err)
 		}
 		if zone != "" {
 			validated, err := tz.Validate(zone)
 			if err != nil {
-				return User{}, fmt.Errorf("invalid \"timezone\" field: %w", err)
+				// Soft field: fall back to explicit UTC; the next write
+				// persists it (Encode writes u.Timezone).
+				u.Timezone = "UTC"
+				bad = &zone
+			} else {
+				u.Timezone = validated
 			}
-			u.Timezone = validated
 		}
 	}
 
@@ -345,7 +357,58 @@ func parseUser(data []byte) (User, error) {
 		}
 	}
 
-	return u, nil
+	return u, bad, nil
+}
+
+// maxLoggedZoneRunes bounds how much of an invalid stored zone is logged.
+const maxLoggedZoneRunes = 64
+
+// maxWarnedZones bounds the de-duplication set so it cannot grow unbounded.
+const maxWarnedZones = 256
+
+var (
+	warnedZonesMu sync.Mutex
+	warnedZones   = map[string]struct{}{}
+)
+
+// ResetTimezoneWarnings forgets which invalid stored time zones were already
+// warned about, so the next read warns again. Each process normally warns once
+// per user index and value however often the store is re-read; tests and
+// commands that start a fresh logical run use this.
+func ResetTimezoneWarnings() {
+	warnedZonesMu.Lock()
+	warnedZones = map[string]struct{}{}
+	warnedZonesMu.Unlock()
+}
+
+// warnInvalidStoredTimezone logs (once per index and value) that a user's
+// stored time zone is unsupported and is treated as UTC. Only the user index
+// and the quoted, length-limited value are logged — never the username or any
+// credential.
+func warnInvalidStoredTimezone(index int, value string) {
+	key := strconv.Itoa(index) + "\x00" + value
+	warnedZonesMu.Lock()
+	if _, seen := warnedZones[key]; seen || len(warnedZones) >= maxWarnedZones {
+		warnedZonesMu.Unlock()
+		return
+	}
+	warnedZones[key] = struct{}{}
+	warnedZonesMu.Unlock()
+
+	r := []rune(strings.ToValidUTF8(value, "\uFFFD"))
+	truncated := false
+	if len(r) > maxLoggedZoneRunes {
+		r = r[:maxLoggedZoneRunes]
+		truncated = true
+	}
+	quoted := strconv.Quote(string(r))
+	if truncated {
+		quoted += "..."
+	}
+	slog.Warn("auth store has an unsupported time zone for a user; displaying UTC until the store is next saved",
+		slog.Int("user_index", index),
+		slog.String("timezone", quoted),
+	)
 }
 
 func parsePassword(data []byte) (*PasswordCredential, error) {

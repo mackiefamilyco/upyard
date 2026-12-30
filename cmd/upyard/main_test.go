@@ -2393,3 +2393,240 @@ func TestAdminResetPasswordRefusesConcurrentStoreChange(t *testing.T) {
 		}
 	})
 }
+
+// TestInvalidStoredUserTimezoneIsSoftEndToEnd covers an auth store in which
+// one user carries a time zone an earlier pre-release build accepted
+// ("US/Eastern"). The store must stay usable for serve and the admin
+// recovery commands, the bad user displays UTC, a warning is logged, the next
+// write persists "UTC", and every other kind of invalid data or config is
+// still rejected.
+func TestInvalidStoredUserTimezoneIsSoftEndToEnd(t *testing.T) {
+	origHasher := adminHashPassword
+	adminHashPassword = func(pw string) (string, error) { return fastTestHash(t, pw), nil }
+	t.Cleanup(func() { adminHashPassword = origHasher })
+
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	cfgPath := filepath.Join(dir, "config.json")
+	rawStoreKey := bytes.Repeat([]byte{0x33}, 32)
+	if err := os.WriteFile(filepath.Join(dir, "kuma.key"), []byte("uk2_soft_tz_key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "store.key"), []byte("3333333333333333333333333333333333333333333333333333333333333333\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	totpSecret, err := auth.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encSecret, err := auth.EncryptTOTPSecret(rawStoreKey, "bob", totpSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recoveryHashes, err := auth.GenerateRecoveryCodes(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceHash := fastTestHash(t, "alice-pass")
+	bobHash := fastTestHash(t, "bob-pass")
+
+	writeStore := func(t *testing.T, extraBobField string) []byte {
+		t.Helper()
+		raw := []byte(`{
+			"version": 1,
+			"users": [
+				{
+					"username": "alice",
+					"password": {"algo": "argon2id", "hash": "` + aliceHash + `"},
+					"passkeys": [],
+					"totp": null,
+					"recovery_codes": [],
+					"timezone": "US/Eastern"
+				},
+				{
+					"username": "bob",
+					"password": {"algo": "argon2id", "hash": "` + bobHash + `"},
+					"passkeys": [{"id": "Y3JlZC1i", "name": "Laptop", "public_key": "cHVibGljLWtleQ", "sign_count": 1}],
+					"totp": {"enabled": true, "algo": "SHA1", "digits": 6, "period": 30, "issuer": "Upyard", "secret_enc": "` + encSecret + `"` + extraBobField + `},
+					"recovery_codes": [{"hash": "` + recoveryHashes[0] + `"}],
+					"timezone": "Asia/Tokyo"
+				}
+			]
+		}`)
+		if err := os.WriteFile(storePath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	writeConfig := func(t *testing.T, listen, extra string) {
+		t.Helper()
+		cfgJSON := `{
+			"listen_addr": "` + listen + `",
+			` + extra + `
+			"auth": {
+				"mode": "password",
+				"username": "alice",
+				"store_file": "auth.json",
+				"store_key_file": "store.key",
+				"passkeys": {"enabled": true, "rp_id": "localhost", "rp_origins": ["http://localhost:8080"]}
+			},
+			"instances": [{"name": "k1", "url": "http://127.0.0.1:1", "allow_http": true, "api_key_file": "kuma.key"}]
+		}`
+		if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zones := func(t *testing.T) (alice, bob string) {
+		t.Helper()
+		authstore.ResetTimezoneWarnings()
+		doc, err := authstore.LoadFile(storePath)
+		if err != nil {
+			t.Fatalf("LoadFile: %v", err)
+		}
+		alice, _ = doc.UserTimezone("alice")
+		bob, _ = doc.UserTimezone("bob")
+		return alice, bob
+	}
+	const warnMsg = "unsupported time zone"
+
+	t.Run("serve starts past the store, warns once, and does not rewrite at startup", func(t *testing.T) {
+		authstore.ResetTimezoneWarnings()
+		original := writeStore(t, "")
+		hold, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = hold.Close() }()
+		writeConfig(t, hold.Addr().String(), `"timezone": "Europe/Berlin",`)
+
+		var stderr bytes.Buffer
+		// serve fails to bind the held port only after loading the store.
+		code := run([]string{"serve", "-config", cfgPath}, strings.NewReader(""), &bytes.Buffer{}, &stderr)
+		if code == 0 {
+			t.Fatalf("serve unexpectedly succeeded: %q", stderr.String())
+		}
+		out := stderr.String()
+		if strings.Contains(out, "failed to load configuration") || strings.Contains(out, "auth store migration failed") {
+			t.Fatalf("serve rejected the store: %q", out)
+		}
+		if !strings.Contains(out, warnMsg) || !strings.Contains(out, "user_index=0") || !strings.Contains(out, `US/Eastern`) {
+			t.Errorf("serve stderr missing timezone warning: %q", out)
+		}
+		if n := strings.Count(out, warnMsg); n != 1 {
+			t.Errorf("warning logged %d times, want 1 (re-reads must not repeat it)", n)
+		}
+		if strings.Contains(out, "username=alice") {
+			t.Errorf("warning must not name the user: %q", out)
+		}
+		after, err := os.ReadFile(storePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after, original) {
+			t.Error("serve startup rewrote the store; normalization must wait for a legitimate write")
+		}
+		if backups, _ := filepath.Glob(storePath + ".bak-*"); len(backups) != 0 {
+			t.Errorf("unexpected backups at startup: %v", backups)
+		}
+		if a, b := zones(t); a != "UTC" || b != "Asia/Tokyo" {
+			t.Errorf("zones = %q, %q; want UTC, Asia/Tokyo", a, b)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"remove-passkeys", []string{"admin", "remove-passkeys", "--user", "bob", "-config", cfgPath}, "Removed 1 passkey(s)"},
+		{"disable-2fa", []string{"admin", "disable-2fa", "--user", "bob", "-config", cfgPath}, ""},
+	} {
+		t.Run("admin "+tc.name+" works for the unaffected user and normalizes", func(t *testing.T) {
+			authstore.ResetTimezoneWarnings()
+			original := writeStore(t, "")
+			writeConfig(t, "127.0.0.1:8080", "")
+			var stdout, stderr bytes.Buffer
+			code := run(tc.args, strings.NewReader(""), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("%s exit=%d stderr=%q", tc.name, code, stderr.String())
+			}
+			if tc.want != "" && !strings.Contains(stdout.String(), tc.want) {
+				t.Errorf("stdout = %q, want %q", stdout.String(), tc.want)
+			}
+			if !strings.Contains(stderr.String(), warnMsg) || !strings.Contains(stderr.String(), "user_index=0") {
+				t.Errorf("stderr missing timezone warning: %q", stderr.String())
+			}
+			for _, secretStr := range []string{aliceHash, bobHash, encSecret} {
+				if strings.Contains(stdout.String()+stderr.String(), secretStr) {
+					t.Errorf("output leaked secret material")
+				}
+			}
+			authstore.ResetTimezoneWarnings()
+			raw, err := os.ReadFile(storePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(raw, []byte("US/Eastern")) {
+				t.Errorf("invalid zone not normalized by the write:\n%s", raw)
+			}
+			if a, b := zones(t); a != "UTC" || b != "Asia/Tokyo" {
+				t.Errorf("zones after write = %q, %q; want UTC, Asia/Tokyo", a, b)
+			}
+			backups, _ := filepath.Glob(storePath + ".bak-*")
+			if len(backups) != 1 {
+				t.Fatalf("backups = %v, want exactly 1", backups)
+			}
+			bak, err := os.ReadFile(backups[0])
+			if err != nil || !bytes.Equal(bak, original) {
+				t.Errorf("backup does not hold the exact original bytes (err=%v)", err)
+			}
+			if info, err := os.Stat(storePath); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("store mode = %v (err=%v), want 0600", info.Mode().Perm(), err)
+			}
+			for _, b := range backups {
+				_ = os.Remove(b)
+			}
+		})
+	}
+
+	t.Run("other invalid store data is still rejected", func(t *testing.T) {
+		authstore.ResetTimezoneWarnings()
+		writeStore(t, "")
+		writeConfig(t, "127.0.0.1:8080", "")
+		raw, err := os.ReadFile(storePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, mutated := range map[string][]byte{
+			"corrupt json":    []byte(`{"version": 1, "users": [`),
+			"future version":  bytes.Replace(raw, []byte(`"version": 1`), []byte(`"version": 99`), 1),
+			"bad credential":  bytes.Replace(raw, []byte(`"algo": "argon2id"`), []byte(`"algo": "md5"`), 1),
+			"non-string zone": bytes.Replace(raw, []byte(`"US/Eastern"`), []byte(`5`), 1),
+		} {
+			if err := os.WriteFile(storePath, mutated, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"admin", "remove-passkeys", "--user", "bob", "-config", cfgPath}, strings.NewReader(""), &stdout, &stderr)
+			if code == 0 {
+				t.Errorf("%s: remove-passkeys unexpectedly succeeded", name)
+			}
+			if after, _ := os.ReadFile(storePath); !bytes.Equal(after, mutated) {
+				t.Errorf("%s: store was modified despite the failure", name)
+			}
+		}
+	})
+
+	t.Run("invalid config timezones still fail startup", func(t *testing.T) {
+		authstore.ResetTimezoneWarnings()
+		writeStore(t, "")
+		for _, field := range []string{`"timezone": "US/Eastern",`, `"log_timezone": "US/Eastern",`} {
+			writeConfig(t, "127.0.0.1:8080", field)
+			var stderr bytes.Buffer
+			code := run([]string{"serve", "-config", cfgPath}, strings.NewReader(""), &bytes.Buffer{}, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), "failed to load configuration") {
+				t.Errorf("%s: serve exit=%d stderr=%q, want config rejection", field, code, stderr.String())
+			}
+		}
+	})
+}

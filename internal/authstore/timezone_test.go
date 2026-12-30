@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,19 +181,123 @@ func assertRawJSONEqual(t *testing.T, raw json.RawMessage, expected string) {
 	}
 }
 
-func TestParseRejectsInvalidTimezone(t *testing.T) {
+func TestParseRejectsNonStringTimezone(t *testing.T) {
 	raw := []byte(`{
 		"version": 1,
 		"users": [
 			{
 				"username": "admin",
-				"timezone": "Local",
+				"timezone": 5,
 				"password": {"algo": "argon2id", "hash": "` + fastHash(t, "x").Value() + `"}
 			}
 		]
 	}`)
 	if _, err := Parse(raw); err == nil || !strings.Contains(err.Error(), `"timezone"`) {
-		t.Fatalf("Parse with timezone Local: err = %v, want timezone rejection", err)
+		t.Fatalf("Parse with numeric timezone: err = %v, want timezone rejection", err)
+	}
+}
+
+// captureWarnings routes slog to a buffer for the duration of the test.
+func captureWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	ResetTimezoneWarnings()
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		ResetTimezoneWarnings()
+	})
+	return &buf
+}
+
+func TestParseInvalidStoredTimezoneFallsBackToUTC(t *testing.T) {
+	logs := captureWarnings(t)
+	hash := fastHash(t, "x").Value()
+	raw := []byte(`{
+		"version": 1,
+		"users": [
+			{"username": "alice", "timezone": "Europe/Berlin", "password": {"algo": "argon2id", "hash": "` + hash + `"}},
+			{"username": "bob", "timezone": "US/Eastern", "password": {"algo": "argon2id", "hash": "` + hash + `"}},
+			{"username": "carol", "password": {"algo": "argon2id", "hash": "` + hash + `"}}
+		]
+	}`)
+	doc, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for user, want := range map[string]string{"alice": "Europe/Berlin", "bob": "UTC", "carol": ""} {
+		if got, _ := doc.UserTimezone(user); got != want {
+			t.Errorf("%s timezone = %q, want %q", user, got, want)
+		}
+	}
+	out := logs.String()
+	if !strings.Contains(out, "user_index=1") || !strings.Contains(out, `US/Eastern`) {
+		t.Errorf("warning missing index/value: %q", out)
+	}
+	if strings.Contains(out, "bob") || strings.Contains(out, hash) {
+		t.Errorf("warning leaked user data: %q", out)
+	}
+
+	// Re-reading the same store does not repeat the warning.
+	if _, err := Parse(raw); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(logs.String(), "unsupported time zone"); n != 1 {
+		t.Errorf("warning count = %d, want 1", n)
+	}
+
+	// Encoding persists the normalized value.
+	enc, err := Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(enc, []byte("US/Eastern")) || !bytes.Contains(enc, []byte(`"timezone": "UTC"`)) {
+		t.Errorf("Encode did not normalize the zone:\n%s", enc)
+	}
+}
+
+func TestInvalidStoredTimezoneWarningIsEscapedAndBounded(t *testing.T) {
+	logs := captureWarnings(t)
+	bad := "x\nlevel=ERROR msg=forged " + strings.Repeat("A", 500)
+	warnInvalidStoredTimezone(3, bad)
+	out := logs.String()
+	if strings.Count(out, "\n") != 1 {
+		t.Errorf("value forged extra log lines: %q", out)
+	}
+	if strings.Contains(out, strings.Repeat("A", 100)) {
+		t.Errorf("value not length-limited: %q", out)
+	}
+	if !strings.Contains(out, "user_index=3") {
+		t.Errorf("missing index: %q", out)
+	}
+}
+
+func TestInvalidStoredTimezoneNormalizedBySaveFileIfUnchanged(t *testing.T) {
+	captureWarnings(t)
+	path := filepath.Join(t.TempDir(), "auth.json")
+	hash := fastHash(t, "x").Value()
+	orig := []byte(`{"version": 1, "users": [{"username": "bob", "timezone": "US/Eastern", "password": {"algo": "argon2id", "hash": "` + hash + `"}}]}`)
+	if err := os.WriteFile(path, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, snap, err := LoadFileSnapshot(path)
+	if err != nil {
+		t.Fatalf("LoadFileSnapshot: %v", err)
+	}
+	backup, _, err := SaveFileIfUnchanged(path, doc, snap, time.Now())
+	if err != nil {
+		t.Fatalf("SaveFileIfUnchanged: %v", err)
+	}
+	if bak, err := os.ReadFile(backup); err != nil || !bytes.Equal(bak, orig) {
+		t.Errorf("backup is not the original bytes (err=%v)", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(after, []byte("US/Eastern")) || !bytes.Contains(after, []byte(`"timezone": "UTC"`)) {
+		t.Errorf("store not normalized:\n%s", after)
 	}
 }
 
