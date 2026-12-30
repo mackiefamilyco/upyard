@@ -7,6 +7,7 @@ For the complete field-by-field reference — including the `auth`, `audit`, `mc
 ## File rules
 
 - Use a **regular file** owned by the running user (UID `65532` in Docker), mode `0600` or `0400`. Symlinks, group, or other permission bits are rejected.
+- `auth.store_file` must be on a local filesystem with `flock` support; writes are refused (fail closed) where locking is unavailable.
 - The same permission rule applies to every secret file the config references (`api_key_file`, `password_hash_file`, `auth.store_file`, `auth.store_key_file`, `bearer_token_file`, `tls_key_file`).
 - Relative paths inside the config resolve against the directory containing the config file.
 

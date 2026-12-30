@@ -172,10 +172,17 @@ not yet in the per-user time-zone format:
    lock, Upyard reopens the current file (bounded) instead of reading the old
    inode; on concurrent startup migration races, it retries a bounded number of
    times and continues only if the current store is safe, readable, and
-   migrated. On filesystems where advisory locking is unsupported (for example
-   NFS `EBADF` on read-only descriptors, `nolock` `ENOLCK`, FUSE/driver
-   `ENOTSUP`/`EOPNOTSUPP`/`ENOSYS`, or `EROFS`), Upyard logs a warning and
-   continues while still enforcing the unchanged-before-rename check. Users,
+   migrated. The unchanged-before-rename check also compares a SHA-256 of the current
+   file with the exact bytes that were backed up, so a same-size in-place change
+   with a restored mtime is detected. **The auth store requires file locking and
+   must be placed on a local filesystem.** On filesystems where advisory locking
+   is unsupported (for example NFS `EBADF` on read-only descriptors, `nolock`
+   `ENOLCK`, FUSE/driver `ENOTSUP`/`EOPNOTSUPP`/`ENOSYS`, or `EROFS`), Upyard
+   fails closed: it refuses every write (migration, account time-zone changes,
+   admin commands, password hash files) without creating backups, pruning or
+   modifying anything, and the account page shows a clear error. Startup stops
+   with the same message, except on a read-only volume, where an existing valid
+   store is still served read-only with a warning. Users,
    password hashes, passkeys, encrypted TOTP secrets, recovery codes,
    forced-password-change flags and unknown fields are preserved. Sessions are
    never stored in the auth store (they live in server memory), so the

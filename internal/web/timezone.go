@@ -225,6 +225,12 @@ func (s *Server) handleAccountTimezone(w http.ResponseWriter, r *http.Request) {
 				slog.String("error", err.Error()),
 			)
 			s.renderAccountPageWithTimezoneError(w, r, http.StatusServiceUnavailable, sess, authDoc, "", nil, "", "Cannot save your time zone because the authentication store is read-only. Make the store writable and try again.")
+		case errors.Is(err, authstore.ErrLockUnsupported):
+			s.logger.Error("cannot save user display timezone: auth store filesystem does not support file locking",
+				slog.String("username", username),
+				slog.String("error", err.Error()),
+			)
+			s.renderAccountPageWithTimezoneError(w, r, http.StatusServiceUnavailable, sess, authDoc, "", nil, "", "Cannot save your time zone because the authentication store is on a filesystem without file locking. The auth store must be placed on a local filesystem.")
 		default:
 			s.logger.Error("failed to update user display timezone",
 				slog.String("username", username),

@@ -61,6 +61,13 @@ var (
 	// writer's change is never overwritten; reload and retry.
 	ErrStoreChanged = errors.New("auth store changed on disk since it was read")
 
+	// ErrLockUnsupported is returned when the auth store's filesystem does not
+	// support advisory file locking (typical of some network filesystems and
+	// volume drivers). Every write path fails closed with it: nothing is
+	// backed up, pruned, created or modified without the lock, because the
+	// auth store requires file locking and must live on a local filesystem.
+	ErrLockUnsupported = errors.New("auth store requires file locking, which this filesystem does not support; place the auth store on a local filesystem")
+
 	usernameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
 
@@ -836,24 +843,20 @@ func isUnsupportedLockError(err error) bool {
 // between another's read and rename.
 //
 // If flock fails with an unsupported-locking error (EBADF, ENOLCK, ENOTSUP,
-// EOPNOTSUPP, ENOSYS, EROFS), lockStoreFile logs a warning (when emitWarn is
-// true) and returns a no-op unlock with supported == false so serve, mcp and
-// admin commands keep working while still relying on the unchanged-before-
-// rename check. Other lock errors remain errors.
-func lockStoreFile(f *os.File, emitWarn bool) (unlock func(), supported bool, err error) {
+// EOPNOTSUPP, ENOSYS, EROFS), lockStoreFile fails closed with an error
+// wrapping ErrLockUnsupported (and also ErrReadOnlyStore for EROFS): there is
+// never an unlocked write. Other lock errors are returned as-is.
+func lockStoreFile(f *os.File) (unlock func(), err error) {
 	if err := flockFile(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		if isUnsupportedLockError(err) {
-			if emitWarn {
-				slog.Warn("advisory file locking is unsupported for auth store; continuing without flock (relying on unchanged-before-rename check)",
-					slog.String("store_file", f.Name()),
-					slog.String("error", err.Error()),
-				)
+			if errors.Is(err, syscall.EROFS) {
+				return nil, fmt.Errorf("%w: %w: lock %q: %w", ErrLockUnsupported, ErrReadOnlyStore, f.Name(), err)
 			}
-			return func() {}, false, nil
+			return nil, fmt.Errorf("%w: lock %q: %w", ErrLockUnsupported, f.Name(), err)
 		}
-		return nil, false, fmt.Errorf("lock auth store %q: %w", f.Name(), err)
+		return nil, fmt.Errorf("lock auth store %q: %w", f.Name(), err)
 	}
-	return func() { _ = flockFile(int(f.Fd()), syscall.LOCK_UN) }, true, nil
+	return func() { _ = flockFile(int(f.Fd()), syscall.LOCK_UN) }, nil
 }
 
 // openAndLockStoreFile opens path (refusing symlinks via O_NOFOLLOW) and
@@ -862,19 +865,15 @@ func lockStoreFile(f *os.File, emitWarn bool) (unlock func(), supported bool, er
 // compares fstat with os.Lstat(path) after acquiring the lock and reopens/
 // retries (bounded) if path was replaced in the meantime.
 func openAndLockStoreFile(path string) (*os.File, func(), error) {
-	warned := false
 	for attempt := 0; attempt < maxLockReopenAttempts; attempt++ {
 		f, err := openStoreFile(path)
 		if err != nil {
 			return nil, nil, err
 		}
-		unlock, supported, err := lockStoreFile(f, !warned)
+		unlock, err := lockStoreFile(f)
 		if err != nil {
 			_ = f.Close()
 			return nil, nil, err
-		}
-		if !supported {
-			warned = true
 		}
 
 		fdInfo, err := f.Stat()
@@ -931,12 +930,17 @@ func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupP
 		return "", err
 	}
 
-	var srcInfo os.FileInfo
+	var (
+		srcInfo  os.FileInfo
+		srcBytes []byte
+	)
 	f, unlock, err := openAndLockStoreFile(path)
 	switch {
 	case err == nil:
 		defer func() { unlock(); _ = f.Close() }()
-		srcBytes, info, rerr := readBackupSource(f, path)
+		var info os.FileInfo
+		var rerr error
+		srcBytes, info, rerr = readBackupSource(f, path)
 		if rerr != nil {
 			return "", rerr
 		}
@@ -951,7 +955,7 @@ func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupP
 		return "", err
 	}
 
-	if err := writeAtomic0600(path, data, srcInfo); err != nil {
+	if err := writeAtomic0600(path, data, srcInfo, srcBytes); err != nil {
 		return backupPath, err
 	}
 	pruneBackupsBestEffort(path, backupPath)
@@ -1231,7 +1235,7 @@ func migrate(path string, now time.Time) (backupPath string, migrated bool, info
 	if err != nil {
 		return "", false, info, markReadOnly(err)
 	}
-	if err := writeAtomic0600(path, encoded, info); err != nil {
+	if err := writeAtomic0600(path, encoded, info, raw); err != nil {
 		return backupPath, false, info, markReadOnly(err)
 	}
 	pruneBackupsBestEffort(path, backupPath)
@@ -1321,7 +1325,7 @@ func SaveFileIfUnchanged(path string, doc *Document, expected FileSnapshot, now 
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return "", false, fmt.Errorf("stat auth store %q: %w", path, statErr)
 		}
-		if err := writeAtomic0600Checked(path, encoded, nil, true); err != nil {
+		if err := writeAtomic0600Checked(path, encoded, nil, nil, true); err != nil {
 			return "", false, markReadOnly(err)
 		}
 		return "", false, nil
@@ -1356,7 +1360,7 @@ func SaveFileIfUnchanged(path string, doc *Document, expected FileSnapshot, now 
 	if err != nil {
 		return "", false, markReadOnly(err)
 	}
-	if err := writeAtomic0600(path, encoded, curInfo); err != nil {
+	if err := writeAtomic0600(path, encoded, curInfo, raw); err != nil {
 		return backupPath, false, markReadOnly(err)
 	}
 	pruneBackupsBestEffort(path, backupPath)
@@ -1371,11 +1375,15 @@ func SaveFileIfUnchanged(path string, doc *Document, expected FileSnapshot, now 
 // so that writer's change is never overwritten. The directory is fsynced
 // after the rename where the filesystem supports it, so the new name survives
 // a power loss.
-func writeAtomic0600(targetPath string, data []byte, prevInfo os.FileInfo) error {
-	return writeAtomic0600Checked(targetPath, data, prevInfo, false)
+//
+// prevRaw is the exact bytes read (and backed up) at prevInfo time; the
+// current file's SHA-256 must match it too, so an in-place same-size change
+// with a restored mtime is detected.
+func writeAtomic0600(targetPath string, data []byte, prevInfo os.FileInfo, prevRaw []byte) error {
+	return writeAtomic0600Checked(targetPath, data, prevInfo, prevRaw, false)
 }
 
-func writeAtomic0600Checked(targetPath string, data []byte, prevInfo os.FileInfo, mustNotExist bool) error {
+func writeAtomic0600Checked(targetPath string, data []byte, prevInfo os.FileInfo, prevRaw []byte, mustNotExist bool) error {
 	if err := checkEncodedSize(targetPath, data); err != nil {
 		return err
 	}
@@ -1419,7 +1427,7 @@ func writeAtomic0600Checked(targetPath string, data []byte, prevInfo os.FileInfo
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("stat %q before create: %w", targetPath, err)
 		}
-	} else if err := verifyUnchanged(targetPath, prevInfo); err != nil {
+	} else if err := verifyUnchanged(targetPath, prevInfo, prevRaw); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
@@ -1435,7 +1443,7 @@ func writeAtomic0600Checked(targetPath string, data []byte, prevInfo os.FileInfo
 // another writer replaced, modified, or removed it after the caller read it.
 // A nil prevInfo skips the check (callers without a prior read, e.g. first
 // creation of the file).
-func verifyUnchanged(targetPath string, prevInfo os.FileInfo) error {
+func verifyUnchanged(targetPath string, prevInfo os.FileInfo, prevRaw []byte) error {
 	if prevInfo == nil {
 		return nil
 	}
@@ -1448,6 +1456,43 @@ func verifyUnchanged(targetPath string, prevInfo os.FileInfo) error {
 	}
 	if !os.SameFile(prevInfo, cur) || !prevInfo.ModTime().Equal(cur.ModTime()) || prevInfo.Size() != cur.Size() {
 		return fmt.Errorf("%w: refusing to overwrite %q modified by another writer", ErrStoreChanged, targetPath)
+	}
+	return verifyContentUnchanged(targetPath, prevInfo, prevRaw)
+}
+
+// verifyContentUnchanged compares the SHA-256 of the file currently at
+// targetPath with prevRaw, the exact bytes that were read and backed up. The
+// file is opened with O_NOFOLLOW|O_NONBLOCK, must be the same regular file as
+// prevInfo, and is read bounded to the store size cap, so a symlink, a FIFO
+// or a huge file can neither be followed, block, nor exhaust memory.
+func verifyContentUnchanged(targetPath string, prevInfo os.FileInfo, prevRaw []byte) error {
+	changed := func() error {
+		return fmt.Errorf("%w: refusing to overwrite %q modified by another writer", ErrStoreChanged, targetPath)
+	}
+	f, err := os.OpenFile(targetPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %q was removed by another writer", ErrStoreChanged, targetPath)
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return changed()
+		}
+		return fmt.Errorf("open %q to verify content before replace: %w", targetPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %q before replace: %w", targetPath, err)
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(prevInfo, info) {
+		return changed()
+	}
+	cur, err := io.ReadAll(io.LimitReader(f, maxStoreFileBytes+1))
+	if err != nil {
+		return fmt.Errorf("read %q to verify content before replace: %w", targetPath, err)
+	}
+	if len(cur) > maxStoreFileBytes || sha256.Sum256(cur) != sha256.Sum256(prevRaw) {
+		return changed()
 	}
 	return nil
 }
@@ -1718,7 +1763,7 @@ func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPa
 			return "", externalReload, markReadOnly(err)
 		}
 	}
-	if err := writeAtomic0600Checked(r.storeFile, encoded, info, raw == nil); err != nil {
+	if err := writeAtomic0600Checked(r.storeFile, encoded, info, raw, raw == nil); err != nil {
 		return backupPath, externalReload, markReadOnly(err)
 	}
 	pruneBackupsBestEffort(r.storeFile, backupPath)
