@@ -234,6 +234,41 @@
     return wrap;
   }
 
+  // Uptime ratios are rendered from server-computed display strings so the
+  // HTML dashboard and JS refreshes format them identically. Missing data
+  // shows "unavailable" (never 0% or 100%); values from a stale or
+  // unreachable instance stay visible but are marked "last known".
+  function uptimeDisplay(monitor, field) {
+    var display = monitor[field];
+    if (typeof display !== "string" || display === "") {
+      return "unavailable";
+    }
+    return display;
+  }
+
+  function renderUptimeInto(el, monitor, field, title) {
+    var display = uptimeDisplay(monitor, field);
+    el.textContent = display;
+    if (el.setAttribute) {
+      el.setAttribute("title", title);
+    }
+    if (display !== "unavailable" && monitor.uptime_stale === true) {
+      el.className = el.className ? el.className + " uptime-stale" : "uptime-stale";
+      el.appendChild(document.createTextNode(" "));
+      var note = document.createElement("span");
+      note.className = "uptime-stale-note";
+      note.textContent = "(last known)";
+      el.appendChild(note);
+    }
+  }
+
+  function uptimeCell(monitor, field, title) {
+    var span = document.createElement("span");
+    span.className = "num";
+    renderUptimeInto(span, monitor, field, title);
+    return span;
+  }
+
   function setTextById(id, value) {
     var el = document.getElementById(id);
     if (el) {
@@ -354,16 +389,250 @@
     parent.appendChild(bar);
   }
 
+  // Monitor search/tag filters. State lives in the URL (q= and tag=) so
+  // filtered views are bookmarkable; history.replaceState keeps back/forward
+  // usable. Values are treated as untrusted: length-clamped, never parsed as
+  // HTML, and a tag applies only when it matches a rendered option.
+  var monitorFilter = { query: "", tag: "" };
+  var lastMonitorCount = 0;
+  var filterEmptyPanel = null;
+  var filterEmptyRow = null;
+
+  function clampFilterText(value, max) {
+    var s = String(value == null ? "" : value);
+    s = s.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+    if (s.length > max) {
+      s = s.slice(0, max);
+    }
+    return s;
+  }
+
+  function monitorFiltersActive() {
+    return monitorFilter.query !== "" || monitorFilter.tag !== "";
+  }
+
+  function matchesMonitorFilters(monitor) {
+    if (!monitor) {
+      return true;
+    }
+    if (monitorFilter.query !== "") {
+      var name = typeof monitor.name === "string" ? monitor.name.toLowerCase() : "";
+      if (name.indexOf(monitorFilter.query.toLowerCase()) === -1) {
+        return false;
+      }
+    }
+    if (monitorFilter.tag !== "") {
+      var tags = monitor.tags;
+      var found = false;
+      if (Array.isArray(tags)) {
+        for (var i = 0; i < tags.length; i++) {
+          if (tags[i] === monitorFilter.tag) {
+            found = true;
+            break;
+          }
+        }
+      }
+      if (!found) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function syncMonitorFilterURL() {
+    if (!window.history || typeof window.history.replaceState !== "function") {
+      return;
+    }
+    var params;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch (_) {
+      return;
+    }
+    if (monitorFilter.query !== "") {
+      params.set("q", monitorFilter.query);
+    } else {
+      params.delete("q");
+    }
+    if (monitorFilter.tag !== "") {
+      params.set("tag", monitorFilter.tag);
+    } else {
+      params.delete("tag");
+    }
+    var qs = params.toString();
+    try {
+      window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+    } catch (_) {
+      // History may be unavailable in restricted contexts; filters still work.
+    }
+  }
+
+  function makeClearFiltersButton() {
+    var clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "btn";
+    clear.textContent = "Clear filters";
+    clear.addEventListener("click", clearMonitorFilters);
+    return clear;
+  }
+
+  function setFilterEmptyState(anyMatch) {
+    var show = monitorFiltersActive() && lastMonitorCount > 0 && !anyMatch;
+    var cardsBox = document.getElementById("monitor-cards");
+    if (cardsBox) {
+      if (filterEmptyPanel && filterEmptyPanel.parentNode) {
+        filterEmptyPanel.parentNode.removeChild(filterEmptyPanel);
+      }
+      filterEmptyPanel = null;
+      if (show) {
+        var panel = document.createElement("div");
+        panel.className = "panel empty-state";
+        panel.id = "filter-empty";
+        panel.textContent = "No monitors match the current filters. ";
+        panel.appendChild(makeClearFiltersButton());
+        cardsBox.appendChild(panel);
+        filterEmptyPanel = panel;
+      }
+    }
+    var tbody = document.getElementById("monitor-table-body");
+    if (tbody) {
+      if (filterEmptyRow && filterEmptyRow.parentNode) {
+        filterEmptyRow.parentNode.removeChild(filterEmptyRow);
+      }
+      filterEmptyRow = null;
+      if (show) {
+        var tr = document.createElement("tr");
+        tr.id = "filter-empty-row";
+        var td = document.createElement("td");
+        td.colSpan = 9;
+        td.className = "empty-state";
+        td.textContent = "No monitors match the current filters. ";
+        td.appendChild(makeClearFiltersButton());
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        filterEmptyRow = tr;
+      }
+    }
+  }
+
   var options = document.getElementById("display-options");
-  function applyGroups() {
-    if (!options) return;
+
+  function collapsedInstanceGroups() {
     var collapsed = new Set();
-    options.querySelectorAll('[aria-expanded="false"]').forEach(function (button) {
-      collapsed.add(button.dataset.group);
-    });
+    if (options) {
+      options.querySelectorAll('[aria-expanded="false"]').forEach(function (button) {
+        collapsed.add(button.dataset.group);
+      });
+    }
+    return collapsed;
+  }
+
+  // A monitor row/card is hidden when its instance group is collapsed or when
+  // the search/tag filters exclude it; both conditions combine with the
+  // server-side instance and down-only filters.
+  function applyRowVisibility() {
+    var collapsed = collapsedInstanceGroups();
+    var anyMatch = false;
     document.querySelectorAll("[data-instance]").forEach(function (row) {
-      row.hidden = collapsed.has(row.dataset.instance);
+      var filtered = !matchesMonitorFilters(row._monitor);
+      if (!filtered) {
+        anyMatch = true;
+      }
+      row.hidden = collapsed.has(row.dataset.instance) || filtered;
     });
+    setFilterEmptyState(anyMatch);
+  }
+
+  function onMonitorFilterInput() {
+    var searchEl = document.getElementById("monitor-search");
+    var tagEl = document.getElementById("monitor-tag-filter");
+    monitorFilter.query = searchEl ? clampFilterText(searchEl.value, 100) : "";
+    monitorFilter.tag = tagEl ? clampFilterText(tagEl.value, 200) : "";
+    syncMonitorFilterURL();
+    var clearBtn = document.getElementById("clear-monitor-filters");
+    if (clearBtn) {
+      clearBtn.hidden = !monitorFiltersActive();
+    }
+    applyRowVisibility();
+  }
+
+  function clearMonitorFilters() {
+    monitorFilter.query = "";
+    monitorFilter.tag = "";
+    var searchEl = document.getElementById("monitor-search");
+    var tagEl = document.getElementById("monitor-tag-filter");
+    if (searchEl) {
+      searchEl.value = "";
+    }
+    if (tagEl) {
+      tagEl.value = "";
+    }
+    syncMonitorFilterURL();
+    var clearBtn = document.getElementById("clear-monitor-filters");
+    if (clearBtn) {
+      clearBtn.hidden = true;
+    }
+    applyRowVisibility();
+  }
+
+  function tagOptionExists(selectEl, value) {
+    var opts = selectEl.options;
+    if (!opts) {
+      return false;
+    }
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].value === value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function initMonitorFilters() {
+    var bar = document.getElementById("monitor-filter-bar");
+    if (!bar) {
+      return;
+    }
+    var params = null;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch (_) {}
+    if (params) {
+      monitorFilter.query = clampFilterText(params.get("q") || "", 100);
+      monitorFilter.tag = clampFilterText(params.get("tag") || "", 200);
+    }
+    var searchEl = document.getElementById("monitor-search");
+    if (searchEl) {
+      searchEl.value = monitorFilter.query;
+      searchEl.addEventListener("input", onMonitorFilterInput);
+    }
+    var tagEl = document.getElementById("monitor-tag-filter");
+    if (tagEl) {
+      if (monitorFilter.tag !== "" && !tagOptionExists(tagEl, monitorFilter.tag)) {
+        monitorFilter.tag = "";
+        syncMonitorFilterURL();
+      }
+      tagEl.value = monitorFilter.tag;
+      tagEl.addEventListener("change", onMonitorFilterInput);
+    }
+    var clearBtn = document.getElementById("clear-monitor-filters");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function (event) {
+        if (event && event.preventDefault) {
+          event.preventDefault();
+        }
+        clearMonitorFilters();
+      });
+    }
+    if (bar.addEventListener) {
+      bar.addEventListener("submit", function (event) {
+        if (event && event.preventDefault) {
+          event.preventDefault();
+        }
+        onMonitorFilterInput();
+      });
+    }
+    applyRowVisibility();
   }
 
   if (options) {
@@ -385,11 +654,11 @@
       button.addEventListener("click", function () {
         enabled = !enabled;
         sync();
-        applyGroups();
+        applyRowVisibility();
         try { window.localStorage.setItem(key, enabled ? "on" : "off"); } catch (_) {}
       });
     });
-    applyGroups();
+    applyRowVisibility();
   }
 
   function renderMonitorCards(monitors) {
@@ -410,6 +679,7 @@
       var card = document.createElement("article");
       card.className = "monitor-card";
       card.dataset.instance = m.instance;
+      card._monitor = m;
 
       var head = document.createElement("div");
       head.className = "monitor-card-head";
@@ -441,6 +711,9 @@
       addRow("Instance", kumaLink(m.instance || "—", m.instance_url));
       addRow("Type", m.type || "—");
       addRow("Response", m.response_time_display || "—");
+      addRow("24h uptime", uptimeCell(m, "uptime_24h_display", "Uptime over the last 24 hours"));
+      addRow("30d uptime", uptimeCell(m, "uptime_30d_display", "Uptime over the last 30 days"));
+      addRow("365d uptime", uptimeCell(m, "uptime_365d_display", "Uptime over the last 365 days"));
       addRow("Cert expiry", m.cert_expiry_display || "—");
 
       var targetWrap = document.createElement("span");
@@ -463,7 +736,7 @@
     if (monitors.length === 0) {
       var trEmpty = document.createElement("tr");
       var tdEmpty = document.createElement("td");
-      tdEmpty.colSpan = 8;
+      tdEmpty.colSpan = 9;
       tdEmpty.className = "empty-state";
       tdEmpty.textContent = downOnly ? "No monitors reported down. Check instance reachability above." : "No monitors reported yet.";
       trEmpty.appendChild(tdEmpty);
@@ -473,6 +746,7 @@
     for (var i = 0; i < monitors.length; i++) {
       var m = monitors[i];
       var tr = document.createElement("tr");
+      tr._monitor = m;
 
       var tdStatus = document.createElement("td");
       tdStatus.appendChild(makeBadge(m.status_label || m.status || "unknown", m.status || "unknown"));
@@ -496,6 +770,11 @@
       tdResp.className = "num";
       tdResp.textContent = m.response_time_display || "—";
       tr.appendChild(tdResp);
+
+      var tdUptime = document.createElement("td");
+      tdUptime.className = "num";
+      renderUptimeInto(tdUptime, m, "uptime_24h_display", "Uptime over the last 24 hours");
+      tr.appendChild(tdUptime);
 
       var tdCert = document.createElement("td");
       tdCert.className = "num";
@@ -530,7 +809,8 @@
     renderInstances(data.instances);
     renderMonitorCards(data.monitors);
     renderMonitorTable(data.monitors);
-    applyGroups();
+    lastMonitorCount = Array.isArray(data.monitors) ? data.monitors.length : 0;
+    applyRowVisibility();
     var list = document.getElementById("expiry-list");
     if (list) {
       list.textContent = "";
@@ -628,6 +908,7 @@
     } catch (_) {
       if (toggle) notificationState(false, "Desktop notifications unavailable in this browser.");
     }
+    initMonitorFilters();
     refreshNow();
     window.setInterval(function () { if (!paused) refreshNow(); }, seconds * 1000);
   }

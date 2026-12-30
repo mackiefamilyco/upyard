@@ -16,6 +16,13 @@ import (
 
 const maxWebDisplayRunes = 200
 
+// maxMonitorSearchRunes and maxMonitorTagRunes bound the bookmarkable
+// dashboard search and tag filter parameters.
+const (
+	maxMonitorSearchRunes = 100
+	maxMonitorTagRunes    = 200
+)
+
 // SummaryCounts aggregates monitor and instance health counts.
 type SummaryCounts struct {
 	Down                 int `json:"down"`
@@ -67,6 +74,10 @@ type MonitorView struct {
 	CertDaysRemaining   *float64 `json:"cert_days_remaining,omitempty"`
 	CertValid           *bool    `json:"cert_valid,omitempty"`
 	CertExpiryDisplay   string   `json:"cert_expiry_display"`
+	Uptime24hDisplay    string   `json:"uptime_24h_display"`
+	Uptime30dDisplay    string   `json:"uptime_30d_display"`
+	Uptime365dDisplay   string   `json:"uptime_365d_display"`
+	UptimeStale         bool     `json:"uptime_stale"`
 	SafeURL             string   `json:"safe_url,omitempty"`
 	DisplayURL          string   `json:"display_url,omitempty"`
 	DisplayTarget       string   `json:"display_target,omitempty"`
@@ -84,14 +95,17 @@ type Signal struct {
 // StatusPayload is returned by GET /api/status and used to render GET /.
 type StatusPayload struct {
 	InstanceLinks      map[string]string `json:"-"`
+	AllInstanceNames   []string          `json:"all_instance_names"`
+	AllTags            []string          `json:"-"`
 	CertExpiryDays     int               `json:"cert_expiry_days"`
 	Certificates       []Certificate     `json:"certificates"`
 	Signals            []Signal          `json:"signals,omitempty"`
 	DownOnly           bool              `json:"down_only,omitempty"`
 	GeneratedAt        string            `json:"generated_at"`
 	GeneratedAtDisplay string            `json:"generated_at_display"`
+	SearchQuery        string            `json:"-"`
+	SearchTag          string            `json:"-"`
 	SelectedInstance   string            `json:"selected_instance,omitempty"`
-	AllInstanceNames   []string          `json:"all_instance_names"`
 	Summary            SummaryCounts     `json:"summary"`
 	Instances          []InstanceView    `json:"instances"`
 	Monitors           []MonitorView     `json:"monitors"`
@@ -306,6 +320,8 @@ func buildMonitorView(instanceName string, m metrics.Monitor, forceUnknown bool)
 
 	tags := formatSanitizedTags(m.Tags)
 
+	uptime24h, uptime30d, uptime365d, hasUptime := formatUptimeWindows(m.UptimeRatios)
+
 	return MonitorView{
 		Instance:            metrics.SanitizeText(instanceName, 64),
 		ID:                  metrics.SanitizeText(m.ID, 64),
@@ -319,6 +335,10 @@ func buildMonitorView(instanceName string, m metrics.Monitor, forceUnknown bool)
 		CertDaysRemaining:   certDaysPtr,
 		CertValid:           certValidPtr,
 		CertExpiryDisplay:   certDisplay,
+		Uptime24hDisplay:    uptime24h,
+		Uptime30dDisplay:    uptime30d,
+		Uptime365dDisplay:   uptime365d,
+		UptimeStale:         forceUnknown && hasUptime,
 		SafeURL:             safeURL,
 		DisplayURL:          displayURL,
 		DisplayTarget:       displayTarget,
@@ -460,6 +480,44 @@ func formatCertDays(days float64, valid *bool) string {
 	return fmt.Sprintf("%d d", d)
 }
 
+// formatUptimeWindows renders the 24h, 30d and 365d ratios for display. A
+// missing or invalid window reports "unavailable" so absent data never looks
+// like 0% or 100%. hasUptime reports whether any window carried a usable
+// ratio, which callers use to decide whether the values are current or last
+// known from a stale/unreachable instance.
+func formatUptimeWindows(ratios map[string]float64) (h24, d30, d365 string, hasUptime bool) {
+	pick := func(windows ...string) string {
+		for _, w := range windows {
+			if v, ok := ratios[w]; ok && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1 {
+				hasUptime = true
+				return formatUptimePercent(v)
+			}
+		}
+		return "unavailable"
+	}
+	return pick("1d", "24h"), pick("30d"), pick("365d"), hasUptime
+}
+
+// formatUptimePercent renders a 0.0-1.0 ratio as a percentage, truncating
+// (never rounding) at two decimals so a value below 100% can never display
+// as 100%; 100% is shown only for an exact 1. A tiny nonzero ratio renders
+// as "<0.01%" instead of a misleading 0%; an exact 0 renders "0%".
+func formatUptimePercent(ratio float64) string {
+	if ratio >= 1 {
+		return "100%"
+	}
+	pct := math.Trunc(ratio*10000+1e-9) / 100
+	if pct <= 0 {
+		if ratio > 0 {
+			return "<0.01%"
+		}
+		return "0%"
+	}
+	s := strconv.FormatFloat(pct, 'f', 2, 64)
+	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	return s + "%"
+}
+
 // Keep summary counts and instance health independent of the monitor list.
 func (p *StatusPayload) filterDown() {
 	p.DownOnly = true
@@ -470,6 +528,94 @@ func (p *StatusPayload) filterDown() {
 		}
 	}
 	p.Monitors = rows
+}
+
+// collectAllTags records the sorted, de-duplicated set of displayed tag
+// strings across the current monitors so the dashboard can offer a tag
+// filter. Call it before filterDown or filterMonitors so options reflect all
+// visible monitors, not only the filtered remainder.
+func (p *StatusPayload) collectAllTags() {
+	seen := make(map[string]struct{})
+	tags := make([]string, 0)
+	for _, m := range p.Monitors {
+		for _, t := range m.Tags {
+			if _, ok := seen[t]; ok {
+				continue
+			}
+			seen[t] = struct{}{}
+			tags = append(tags, t)
+		}
+	}
+	sort.Strings(tags)
+	p.AllTags = tags
+}
+
+// filterMonitors keeps only monitors whose name contains query
+// (case-insensitive) and which carry the displayed tag string tag exactly.
+// An empty query or tag disables that half of the filter; both active
+// filters combine with AND, and with the instance and down-only filters.
+func (p *StatusPayload) filterMonitors(query, tag string) {
+	p.SearchQuery, p.SearchTag = query, tag
+	if query == "" && tag == "" {
+		return
+	}
+	query = strings.ToLower(query)
+	rows := p.Monitors[:0]
+	for _, m := range p.Monitors {
+		if query != "" && !strings.Contains(strings.ToLower(m.Name), query) {
+			continue
+		}
+		if tag != "" && !stringSliceContains(m.Tags, tag) {
+			continue
+		}
+		rows = append(rows, m)
+	}
+	p.Monitors = rows
+}
+
+func stringSliceContains(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// Href returns a bookmarkable dashboard path for the given instance
+// selection and down-only state, preserving the active search and tag
+// filters so filter pills and the filter bar keep the rest of the view.
+func (p StatusPayload) Href(instance string, downOnly bool) string {
+	return p.href(instance, downOnly, true)
+}
+
+// HrefClearFilters returns the dashboard path with the instance and down-only
+// state preserved but the search and tag filters dropped, for clear-filter
+// links.
+func (p StatusPayload) HrefClearFilters(instance string, downOnly bool) string {
+	return p.href(instance, downOnly, false)
+}
+
+func (p StatusPayload) href(instance string, downOnly, withFilters bool) string {
+	v := make(url.Values)
+	if instance != "" {
+		v.Set("instance", instance)
+	}
+	if downOnly {
+		v.Set("status", "down")
+	}
+	if withFilters {
+		if p.SearchQuery != "" {
+			v.Set("q", p.SearchQuery)
+		}
+		if p.SearchTag != "" {
+			v.Set("tag", p.SearchTag)
+		}
+	}
+	if q := v.Encode(); q != "" {
+		return "/?" + q
+	}
+	return "/"
 }
 
 type Certificate struct {

@@ -488,6 +488,31 @@ a:hover {
   border-color: var(--accent);
 }
 
+/* Monitor search & tag filter */
+
+.monitor-filter-bar {
+  align-items: flex-end;
+}
+
+.filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1 1 12rem;
+  max-width: 22rem;
+  min-width: 0;
+}
+
+.filter-field-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.filter-input {
+  width: 100%;
+}
+
 /* Instances Grid */
 
 .instances-grid {
@@ -666,6 +691,19 @@ a:hover {
 
 .num {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Uptime from a stale or unreachable instance stays visible but is visually
+   marked as last known, matching the muted treatment of stale data. */
+.uptime-stale {
+  color: var(--text-muted);
+  text-decoration: underline dotted;
+}
+
+.uptime-stale-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 

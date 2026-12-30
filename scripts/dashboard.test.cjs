@@ -113,3 +113,276 @@ async function testDisplayOptions() {
   assert.equal(rows[0].hidden, true);
 }
 testDisplayOptions();
+
+// v0.2.0: shared mock element factory. Elements record textContent children
+// and flag any innerHTML assignment so tests can prove data is rendered as
+// text only.
+function makeEl(tag) {
+  const e = {
+    tagName: tag, children: [], attrs: {}, dataset: {}, style: {},
+    className: "", hidden: false, colSpan: 0, parentNode: null,
+    _text: "", _ev: {},
+  };
+  Object.defineProperty(e, "textContent", {
+    get() { return e._text; },
+    set(v) { e._text = String(v); e.children = []; },
+  });
+  Object.defineProperty(e, "innerHTML", {
+    get() { return ""; },
+    set() { e._innerHTMLUsed = true; },
+  });
+  e.appendChild = (c) => { e.children.push(c); c.parentNode = e; return c; };
+  e.removeChild = (c) => {
+    const i = e.children.indexOf(c);
+    if (i >= 0) e.children.splice(i, 1);
+    c.parentNode = null;
+    return c;
+  };
+  e.setAttribute = (k, v) => { e.attrs[k] = String(v); };
+  e.getAttribute = (k) => (k in e.attrs ? e.attrs[k] : null);
+  e.addEventListener = (t, cb) => { e._ev[t] = cb; };
+  e.dispatch = (t, arg) => e._ev[t] && e._ev[t](arg);
+  e.querySelectorAll = () => [];
+  return e;
+}
+
+function makeDashboardContext(search) {
+  const byId = {};
+  for (const id of ["instances-grid", "monitor-cards", "monitor-table-body", "expiry-list"]) {
+    byId[id] = makeEl(id === "expiry-list" ? "ul" : "div");
+  }
+  byId["expiry-list"].parentElement = makeEl("section");
+  byId["dashboard-root"] = { getAttribute: (k) => (k === "data-refresh-seconds" ? "60" : k === "data-instance-filter" ? (new URLSearchParams(search).get("instance") || "") : "") };
+  byId["refresh-now"] = makeEl("button");
+  byId["pause-refresh"] = makeEl("button");
+  byId["refresh-status"] = makeEl("span");
+  byId["monitor-filter-bar"] = makeEl("form");
+  byId["monitor-search"] = makeEl("input");
+  byId["monitor-tag-filter"] = makeEl("select");
+  byId["clear-monitor-filters"] = makeEl("a");
+  const ctx = { byId, fetched: [], replaced: [] };
+  const document = {
+    title: "Dashboard", documentElement: { getAttribute: () => "light" },
+    querySelector: () => null,
+    querySelectorAll: (sel) => {
+      if (sel !== "[data-instance]") return [];
+      return [...byId["monitor-cards"].children, ...byId["monitor-table-body"].children]
+        .filter((el) => el.dataset && el.dataset.instance);
+    },
+    getElementById: (id) => byId[id] || null,
+    createElement: makeEl,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  };
+  const window = {
+    document, URLSearchParams, isSecureContext: true,
+    localStorage: { getItem: () => null, setItem() {} },
+    location: { search, pathname: "/", hash: "" },
+    history: { replaceState: (_a, _b, url) => ctx.replaced.push(String(url)) },
+    addEventListener() {},
+    setInterval() { return 0; },
+    async fetch(url) {
+      ctx.fetched.push(String(url));
+      return { ok: true, json: () => ctx.payload };
+    },
+  };
+  window.window = window;
+  ctx.window = window;
+  ctx.document = document;
+  ctx.refresh = () => byId["refresh-now"].dispatch("click");
+  return ctx;
+}
+
+function runDashboard(ctx) {
+  vm.runInNewContext(fs.readFileSync("web/static/app.js", "utf8"), ctx.window);
+}
+
+function cardRows(ctx) {
+  return ctx.byId["monitor-cards"].children.filter((c) => c.dataset && c.dataset.instance);
+}
+
+function tableRows(ctx) {
+  return ctx.byId["monitor-table-body"].children.filter((c) => c.dataset && c.dataset.instance);
+}
+
+function dlValue(card, label) {
+  const dl = card.children.find((c) => c.tagName === "dl");
+  for (let i = 0; i < dl.children.length; i += 2) {
+    if (dl.children[i]._text === label) return dl.children[i + 1];
+  }
+  throw new Error("missing dl row " + label);
+}
+
+function innerHTMLUsed(root, seen = new Set()) {
+  if (!root || seen.has(root)) return false;
+  seen.add(root);
+  if (root._innerHTMLUsed) return true;
+  return (root.children || []).some((c) => innerHTMLUsed(c, seen));
+}
+
+// Uptime percentages render verbatim from the server display fields on cards
+// and in the table, show "unavailable" when absent, never round up to 100%,
+// and mark stale-instance values as last known.
+async function testUptimeRendering() {
+  const ctx = makeDashboardContext("?instance=one");
+  ctx.payload = {
+    signals: [], summary: {}, instances: [], certificates: [],
+    monitors: [
+      { instance: "one", id: "1", name: "Alpha", type: "http", status: "up", status_label: "Up",
+        uptime_24h_display: "99.95%", uptime_30d_display: "99.8%", uptime_365d_display: "100%" },
+      { instance: "one", id: "2", name: "Beta <script>alert(1)</script>", type: "http", status: "up", status_label: "Up",
+        uptime_24h_display: "99.99%" },
+      { instance: "one", id: "3", name: "Gamma", type: "http", status: "up", status_label: "Up",
+        uptime_24h_display: "unavailable" },
+      { instance: "one", id: "4", name: "Delta", type: "http", status: "unknown", status_label: "Unknown",
+        uptime_24h_display: "85%", uptime_365h_display: undefined, uptime_stale: true },
+    ],
+  };
+  runDashboard(ctx);
+  await tick();
+  assert.deepEqual(ctx.fetched, ["/api/status?instance=one&signals=all"]);
+  const cards = cardRows(ctx);
+  assert.equal(cards.length, 4);
+
+  // Primary 24h figure plus 30d/365d details on cards.
+  const h24 = dlValue(cards[0], "24h uptime");
+  assert.equal(h24.children[0]._text, "99.95%");
+  assert.equal(h24.children[0].className, "num");
+  assert.equal(dlValue(cards[0], "30d uptime").children[0]._text, "99.8%");
+  assert.equal(dlValue(cards[0], "365d uptime").children[0]._text, "100%");
+
+  // Never rounded up to 100%: the server-truncated 99.99% renders as-is.
+  const betaCell = tableRows(ctx)[1].children[5];
+  assert.equal(betaCell._text, "99.99%");
+  assert.notEqual(betaCell._text, "100%");
+  assert.equal(dlValue(cards[1], "24h uptime").children[0]._text, "99.99%");
+
+  // Missing data shows "unavailable", never 0% or 100%.
+  assert.equal(dlValue(cards[2], "24h uptime").children[0]._text, "unavailable");
+  assert.equal(tableRows(ctx)[2].children[5]._text, "unavailable");
+
+  // Stale instance values stay visible but carry the last-known mark.
+  const staleCard = dlValue(cards[3], "24h uptime").children[0];
+  assert.equal(staleCard._text, "85%");
+  assert.match(staleCard.className, /uptime-stale/);
+  const note = staleCard.children.find((c) => c.className === "uptime-stale-note");
+  assert.equal(note && note._text, "(last known)");
+  const staleTd = tableRows(ctx)[3].children[5];
+  assert.match(staleTd.className, /uptime-stale/);
+  assert.equal(staleTd.children.some((c) => c._text === "(last known)"), true);
+  assert.equal(cards[3].hidden, false);
+
+  assert.equal(innerHTMLUsed(ctx.byId["monitor-cards"]), false);
+  assert.equal(innerHTMLUsed(ctx.byId["monitor-table-body"]), false);
+}
+testUptimeRendering();
+
+// Search and tag filters combine with the down-only view, live in the URL,
+// survive refreshes without losing typed text, and show a clearable empty
+// state. Hostile names/tags render as text only.
+async function testMonitorFilters() {
+  const ctx = makeDashboardContext("?status=down");
+  ctx.payload = {
+    signals: [], summary: {}, instances: [], certificates: [],
+    monitors: [
+      { instance: "one", id: "1", name: "Alpha Down", status: "down", status_label: "Down", tags: ["env=prod"] },
+      { instance: "one", id: "2", name: "Beta Down", status: "down", status_label: "Down", tags: ["team"] },
+      { instance: "two", id: "3", name: "Gamma <img src=x onerror=alert(1)>", status: "down", status_label: "Down", tags: ["env=prod"] },
+    ],
+  };
+  ctx.byId["monitor-tag-filter"].options = [{ value: "" }, { value: "env=prod" }, { value: "team" }];
+  runDashboard(ctx);
+  await tick();
+  const cards = () => cardRows(ctx);
+  const visible = () => cards().map((c) => c._monitor.name).filter((_, i) => !cards()[i].hidden);
+  assert.equal(cards().length, 3);
+  assert.deepEqual(visible(), ["Alpha Down", "Beta Down", "Gamma <img src=x onerror=alert(1)>"]);
+
+  // Text search: case-insensitive substring on the name.
+  ctx.byId["monitor-search"].value = "ALPHA";
+  ctx.byId["monitor-search"].dispatch("input");
+  assert.deepEqual(visible(), ["Alpha Down"]);
+  assert.match(ctx.replaced.at(-1), /^\/\?status=down&q=ALPHA$/);
+
+  // Tag filter matches the displayed tag string; AND with the search.
+  ctx.byId["monitor-tag-filter"].value = "env=prod";
+  ctx.byId["monitor-tag-filter"].dispatch("change");
+  assert.deepEqual(visible(), ["Alpha Down"]);
+  ctx.byId["monitor-search"].value = "gamma";
+  ctx.byId["monitor-search"].dispatch("input");
+  assert.deepEqual(visible(), ["Gamma <img src=x onerror=alert(1)>"]);
+  assert.match(ctx.replaced.at(-1), /q=gamma/);
+  assert.match(ctx.replaced.at(-1), /tag=env%3Dprod/);
+  assert.match(ctx.replaced.at(-1), /status=down/);
+  assert.equal(ctx.byId["clear-monitor-filters"].hidden, false);
+  assert.equal(innerHTMLUsed(ctx.byId["monitor-cards"]), false);
+
+  // Auto-refresh re-renders from /api/status; filters still apply and the
+  // typed text and selection are untouched.
+  ctx.refresh();
+  await tick();
+  assert.equal(cards().length, 3);
+  assert.deepEqual(visible(), ["Gamma <img src=x onerror=alert(1)>"]);
+  assert.equal(ctx.byId["monitor-search"].value, "gamma");
+  assert.equal(ctx.byId["monitor-tag-filter"].value, "env=prod");
+
+  // Empty state appears when nothing matches and offers a way to clear.
+  ctx.byId["monitor-search"].value = "zzz";
+  ctx.byId["monitor-search"].dispatch("input");
+  assert.deepEqual(visible(), []);
+  const emptyPanel = ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty");
+  assert.ok(emptyPanel, "cards empty state missing");
+  assert.match(emptyPanel._text, /No monitors match the current filters/);
+  const clearBtn = emptyPanel.children.find((c) => c.tagName === "button");
+  assert.equal(clearBtn && clearBtn._text, "Clear filters");
+  const emptyRow = ctx.byId["monitor-table-body"].children.find((c) => c.id === "filter-empty-row");
+  assert.ok(emptyRow, "table empty state missing");
+
+  // Clearing from the empty state restores the full down-only list.
+  clearBtn.dispatch("click");
+  assert.deepEqual(visible(), ["Alpha Down", "Beta Down", "Gamma <img src=x onerror=alert(1)>"]);
+  assert.equal(ctx.byId["monitor-search"].value, "");
+  assert.equal(ctx.byId["monitor-tag-filter"].value, "");
+  assert.match(ctx.replaced.at(-1), /^\/\?status=down$/);
+  assert.equal(ctx.byId["clear-monitor-filters"].hidden, true);
+
+  // The bar's clear link does the same.
+  ctx.byId["monitor-search"].value = "alpha";
+  ctx.byId["monitor-search"].dispatch("input");
+  assert.deepEqual(visible(), ["Alpha Down"]);
+  ctx.byId["clear-monitor-filters"].dispatch("click", { preventDefault() {} });
+  assert.deepEqual(visible(), ["Alpha Down", "Beta Down", "Gamma <img src=x onerror=alert(1)>"]);
+}
+testMonitorFilters();
+
+// Filter state is parsed from the URL on load; unknown tags are dropped.
+async function testFilterURLParsing() {
+  const ctx = makeDashboardContext("?q=beta&tag=nosuchtag");
+  ctx.payload = {
+    signals: [], summary: {}, instances: [], certificates: [],
+    monitors: [
+      { instance: "one", id: "1", name: "Alpha Down", status: "down", status_label: "Down", tags: ["env=prod"] },
+      { instance: "one", id: "2", name: "Beta Down", status: "down", status_label: "Down", tags: ["team"] },
+    ],
+  };
+  ctx.byId["monitor-tag-filter"].options = [{ value: "" }, { value: "env=prod" }, { value: "team" }];
+  runDashboard(ctx);
+  await tick();
+  assert.equal(ctx.byId["monitor-search"].value, "beta");
+  const cards = cardRows(ctx);
+  assert.equal(cards[0].hidden, true);
+  assert.equal(cards[1].hidden, false);
+  // tag=nosuchtag matches no option, so it is dropped from state and URL.
+  assert.equal(ctx.byId["monitor-tag-filter"].value, "");
+  assert.equal(ctx.replaced.length, 1);
+  assert.match(ctx.replaced[0], /^\/\?q=beta$/);
+
+  // An over-long query is clamped to the input's limit.
+  const long = "x".repeat(150);
+  const ctx2 = makeDashboardContext("?q=" + long);
+  ctx2.payload = ctx.payload;
+  runDashboard(ctx2);
+  await tick();
+  assert.equal(ctx2.byId["monitor-search"].value, "x".repeat(100));
+  assert.equal(ctx2.replaced.length, 0); // clamped query equals itself; no URL rewrite needed
+}
+testFilterURLParsing();

@@ -1,5 +1,10 @@
 # Upyard Release 0 Roadmap & TODO
 
+## v0.2.0 dashboard (unreleased)
+
+- [x] Uptime percentages (24h, 30d, 365d) on cards and table; truncated never rounded up, `unavailable` when absent, marked last known when stale.
+- [x] Monitor search (`q=`) and tag filter (`tag=`) combined with instance and Down only filters, preserved across auto-refresh.
+
 ## Docker wizard documentation (v0.1.0)
 
 - [x] Wizard users have one dedicated Compose file (`deploy/compose.wizard.yml`, no `./secrets` mount) and a hardened standalone `docker run` command, with start and sign-in steps on every wizard page; scripted wizard examples no longer contain secrets in the command text.

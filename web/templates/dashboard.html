@@ -57,9 +57,9 @@
     <h2 id="instances-heading" class="section-title">Instances</h2>
     {{if not .AllInstanceNames}}<p>No instances configured. Set UPYARD_INSTANCES to a JSON list with name, url and api_key_env for each Kuma instance, supply the named environment variables and recreate the container with the same volume.</p>{{end}}
     {{if not .Wall}}<nav class="filter-bar" aria-label="Filter by instance">
-      <a class="filter-pill" href="/{{if .DownOnly}}?status=down{{end}}"{{if eq .SelectedInstance ""}} aria-current="true"{{end}}>All instances</a>
+      <a class="filter-pill" href="{{.Href "" .DownOnly}}"{{if eq .SelectedInstance ""}} aria-current="true"{{end}}>All instances</a>
       {{- range .AllInstanceNames}}
-      <span class="kuma-controls">{{if index $.InstanceLinks .}}<a class="kuma-link" href="{{index $.InstanceLinks .}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.}} in Uptime Kuma">{{.}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.}}{{end}} <a class="filter-pill" aria-label="Filter by {{.}}" href="/?instance={{.}}{{if $.DownOnly}}&amp;status=down{{end}}"{{if eq $.SelectedInstance .}} aria-current="true"{{end}}>Filter</a></span>
+      <span class="kuma-controls">{{if index $.InstanceLinks .}}<a class="kuma-link" href="{{index $.InstanceLinks .}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.}} in Uptime Kuma">{{.}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.}}{{end}} <a class="filter-pill" aria-label="Filter by {{.}}" href="{{$.Href . $.DownOnly}}"{{if eq $.SelectedInstance .}} aria-current="true"{{end}}>Filter</a></span>
       {{- end}}
     </nav>{{end}}
     <div class="instances-grid" id="instances-grid">
@@ -87,9 +87,27 @@
   <section class="section" aria-labelledby="monitors-heading">
     <h2 id="monitors-heading" class="section-title">Monitors</h2>
     {{if not .Wall}}<nav class="filter-bar" aria-label="Filter monitors by status">
-      <a class="filter-pill" href="/{{if .SelectedInstance}}?instance={{.SelectedInstance}}{{end}}"{{if not .DownOnly}} aria-current="true"{{end}}>All monitors</a>
-      <a class="filter-pill" href="/?status=down{{if .SelectedInstance}}&amp;instance={{.SelectedInstance}}{{end}}"{{if .DownOnly}} aria-current="true"{{end}}>Down only</a>
-    </nav>{{end}}
+      <a class="filter-pill" href="{{.Href .SelectedInstance false}}"{{if not .DownOnly}} aria-current="true"{{end}}>All monitors</a>
+      <a class="filter-pill" href="{{.Href .SelectedInstance true}}"{{if .DownOnly}} aria-current="true"{{end}}>Down only</a>
+    </nav>
+
+    <form id="monitor-filter-bar" class="filter-bar monitor-filter-bar" role="search" action="/" method="get">
+      {{if .SelectedInstance}}<input type="hidden" name="instance" value="{{.SelectedInstance}}">{{end}}
+      {{if .DownOnly}}<input type="hidden" name="status" value="down">{{end}}
+      <label class="filter-field" for="monitor-search"><span class="filter-field-label">Search monitors</span>
+        <input class="form-input filter-input" id="monitor-search" name="q" type="search" value="{{.SearchQuery}}" maxlength="100" autocomplete="off">
+      </label>
+      {{if .AllTags}}<label class="filter-field" for="monitor-tag-filter"><span class="filter-field-label">Tag</span>
+        <select class="form-input filter-input" id="monitor-tag-filter" name="tag">
+          <option value="">All tags</option>
+          {{- range .AllTags}}
+          <option value="{{.}}"{{if eq $.SearchTag .}} selected{{end}}>{{.}}</option>
+          {{- end}}
+        </select>
+      </label>{{end}}
+      <button type="submit" class="btn filter-apply">Apply filters</button>
+      <a class="btn" id="clear-monitor-filters" href="{{.HrefClearFilters .SelectedInstance .DownOnly}}"{{if not (or .SearchQuery .SearchTag)}} hidden{{end}}>Clear filters</a>
+    </form>{{end}}
 
     {{if not .Wall}}
     <div id="display-options" hidden>
@@ -99,7 +117,7 @@
     {{end}}
     <div class="monitor-cards" id="monitor-cards">
       {{- if not .Monitors}}
-      <div class="panel empty-state">{{if .DownOnly}}No monitors reported down. Check instance reachability above.{{else}}No monitors reported yet.{{end}}</div>
+      <div class="panel empty-state">{{template "empty-monitors" .}}</div>
       {{- else}}
       {{- range .Monitors}}
       <article class="monitor-card" data-instance="{{.Instance}}">
@@ -115,6 +133,12 @@
           <dd>{{if .Type}}{{.Type}}{{else}}—{{end}}</dd>
           <dt>Response</dt>
           <dd class="num">{{.ResponseTimeDisplay}}</dd>
+          <dt>24h uptime</dt>
+          <dd class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 24 hours{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime24hDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
+          <dt>30d uptime</dt>
+          <dd class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 30 days{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime30dDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
+          <dt>365d uptime</dt>
+          <dd class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 365 days{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime365dDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
           <dt>Cert expiry</dt>
           <dd class="num">{{.CertExpiryDisplay}}</dd>
           <dt>Target</dt>
@@ -150,6 +174,7 @@
             <th scope="col">Instance</th>
             <th scope="col">Type</th>
             <th scope="col">Response</th>
+            <th scope="col" title="Uptime over the last 24 hours">24h Uptime</th>
             <th scope="col">Cert Expiry</th>
             <th scope="col">Target</th>
             <th scope="col">Tags</th>
@@ -158,7 +183,7 @@
         <tbody id="monitor-table-body">
           {{- if not .Monitors}}
           <tr>
-            <td colspan="8" class="empty-state">{{if .DownOnly}}No monitors reported down. Check instance reachability above.{{else}}No monitors reported yet.{{end}}</td>
+            <td colspan="9" class="empty-state">{{template "empty-monitors" .}}</td>
           </tr>
           {{- else}}
           {{- range .Monitors}}
@@ -168,6 +193,7 @@
             <td>{{template "monitor-instance" .}}</td>
             <td>{{if .Type}}{{.Type}}{{else}}—{{end}}</td>
             <td class="num">{{.ResponseTimeDisplay}}</td>
+            <td class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 24 hours{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime24hDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</td>
             <td class="num">{{.CertExpiryDisplay}}</td>
             <td>
               {{- if .SafeURL}}
@@ -198,6 +224,8 @@
 {{define "beats"}}{{if .History}}
 <div class="beats"><span aria-hidden="true">{{range .History}}<i class="beat-{{.}}" title="{{.}}"></i>{{end}}</span>{{.HistoryLabel}}</div>
 {{end}}{{end}}
+
+{{define "empty-monitors"}}{{if or .SearchQuery .SearchTag}}No monitors match the current filters. <a href="{{.HrefClearFilters .SelectedInstance .DownOnly}}">Clear search and tag filters</a>{{else if .DownOnly}}No monitors reported down. Check instance reachability above.{{else}}No monitors reported yet.{{end}}{{end}}
 
 {{define "instance-link"}}{{if .LinkURL}}<a class="kuma-link" href="{{.LinkURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Name}} in Uptime Kuma">{{.Name}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.Name}}{{end}}{{end}}
 {{define "monitor-instance"}}{{if .InstanceURL}}<a class="kuma-link" href="{{.InstanceURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Instance}} in Uptime Kuma">{{.Instance}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.Instance}}{{end}}{{end}}

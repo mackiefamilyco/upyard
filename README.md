@@ -274,6 +274,8 @@ Open `/?view=wall` for large, down-first tiles without navigation. Each tile sho
 
 Heartbeat bars show up to 60 samples, oldest first. Tall bars mean up and shorter bars indicate other states. The count gives the exact number up. Unreachable or stale instances show no bars or certificate warnings. The expiry list respects the instance filter and includes overdue certificates even with **Down only** selected.
 
+**Uptime** shows each monitor's 24h uptime (plus 30d and 365d on cards) from Uptime Kuma. Values are truncated, never rounded up, so only an exact 100% shows `100%`; missing data shows `unavailable`, and values from a stale or unreachable instance are marked last known. **Search** filters monitors by name (case-insensitive) and **Tag** by Uptime Kuma tag (hidden when no monitor has tags); both combine with the instance and Down only filters and are bookmarkable, for example `/?q=web&tag=prod&status=down`.
+
 **Down only** keeps instance health and totals visible. Bookmark `/?status=down&instance=Demo`. Desktop alerts show the monitor name and its new status. Notifications are off by default and work only while the dashboard tab is open. Use HTTPS or localhost. The browser saves your choice locally. All instances contribute to the tab count and alerts even when filtered. Monitor changes while an instance is stale or unreachable do not trigger desktop notifications. The first fresh poll establishes a new baseline. Browser polling can be suspended or miss short outages. Configure **Uptime Kuma’s own notifications for real alerting**.
 
 #### Configured deployment
