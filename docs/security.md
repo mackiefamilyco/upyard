@@ -45,7 +45,7 @@ Uptime Kuma links open only on activation and use `noopener noreferrer`. The das
    - Every HTTP response sets:
      - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
      - `X-Content-Type-Options: nosniff`
-     - `Referrer-Policy: no-referrer`
+     - `Referrer-Policy: same-origin` on web UI responses. The MCP endpoint keeps `Referrer-Policy: no-referrer`. `same-origin` still withholds the Referer from cross-origin requests, and it lets browsers send the real `Origin` on same-origin form posts. `no-referrer` made browsers send `Origin: null`, which the same-origin check rejects.
      - `X-Frame-Options: DENY`
      - `Cache-Control: no-store` on dynamic HTML, JSON, API, health, auth, and MCP routes (static embedded assets use `Cache-Control: public, max-age=3600`)
    - All HTML is rendered with Go's contextual-escaping `html/template`; client-side updates build DOM nodes with `textContent` only (no `innerHTML`).

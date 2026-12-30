@@ -52,6 +52,8 @@
 
 ### Access and recovery
 
+- Browser form posts, including sign-in, now succeed. The web UI sends `Referrer-Policy: same-origin` instead of `no-referrer`, which caused browsers to submit `Origin: null` and made the same-origin check reject the request with 403. Opaque `Origin: null`, cross-site, and cross-port requests are still rejected, and the MCP endpoint still sends `Referrer-Policy: no-referrer`.
+
 - Validate quick-start instance settings before initialization and recover lost passkeys and TOTP on stopped quick-start volumes.
 
 - Sign in with a password, enroll passkeys or enable TOTP with recovery codes. Operators can also configure trusted reverse-proxy authentication.

@@ -381,7 +381,12 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	h.Set("X-DNS-Prefetch-Control", "off")
 	h.Set("Content-Security-Policy", ContentSecurityPolicy)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	// same-origin, not no-referrer: browsers send Origin: null on form POSTs
+	// from a document served with Referrer-Policy: no-referrer, and the
+	// same-origin check rejects that opaque origin. same-origin still omits
+	// the Referer on cross-origin requests, while same-origin form posts keep
+	// their real Origin so login and the other browser forms succeed.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Frame-Options", "DENY")
 }
 
