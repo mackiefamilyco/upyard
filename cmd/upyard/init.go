@@ -99,50 +99,52 @@ func idOf(info os.FileInfo) (fileID, bool) {
 // All operations are relative to root's open directory handle. The returned
 // identity comes from the temporary file's descriptor (fstat) before it is
 // linked, so it is the identity of exactly the file that was published.
-func publish(root *os.Root, name string, data []byte) (fileID, error) {
+//
+// The returned file is that same descriptor, left open: while it is open the
+// kernel cannot free and reuse the inode, so a different file later found at
+// name necessarily has a different identity. The caller must close it.
+func publish(root *os.Root, name string, data []byte) (fileID, *os.File, error) {
 	if _, err := root.Lstat(name); err == nil {
-		return fileID{}, fmt.Errorf("refusing to overwrite existing file %s", filepath.Join(root.Name(), name))
+		return fileID{}, nil, fmt.Errorf("refusing to overwrite existing file %s", filepath.Join(root.Name(), name))
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
 	tmp := ".setup-" + hex.EncodeToString(rnd[:])
 	f, err := root.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
 	defer root.Remove(tmp)
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
 	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
 	id, ok := idOf(info)
 	if !ok {
 		_ = f.Close()
-		return fileID{}, errors.New("cannot determine file identity")
-	}
-	if err := f.Close(); err != nil {
-		return fileID{}, err
+		return fileID{}, nil, errors.New("cannot determine file identity")
 	}
 	if err := root.Link(tmp, name); err != nil {
+		_ = f.Close()
 		if errors.Is(err, os.ErrExist) {
-			return fileID{}, fmt.Errorf("refusing to overwrite existing file %s", filepath.Join(root.Name(), name))
+			return fileID{}, nil, fmt.Errorf("refusing to overwrite existing file %s", filepath.Join(root.Name(), name))
 		}
-		return fileID{}, err
+		return fileID{}, nil, err
 	}
-	return id, nil
+	return id, f, nil
 }
 
 // rollbackFile and rollbackDir record exactly what this run created, with the
@@ -151,12 +153,37 @@ type rollbackFile struct {
 	path, name string
 	root       *os.Root
 	id         fileID
+	// held is an open descriptor on the published file itself, so its inode
+	// cannot be reused while the identity is compared. Nil means the file
+	// could not be pinned and is left alone on rollback.
+	held *os.File
 }
 
 type rollbackDir struct {
 	path, name string
 	parent     *os.Root
 	id         fileID
+	// self is an open handle on the created directory itself, so its inode
+	// cannot be reused. Nil means it could not be pinned and the directory
+	// is left alone on rollback.
+	self *os.Root
+}
+
+// addDir records a directory this run created and pins it with an open
+// handle, verified to be the directory that was created.
+func (r *rollback) addDir(m config.CreatedDir) {
+	d := rollbackDir{path: m.Path, name: m.Name, parent: m.Parent, id: fileID{dev: m.Dev, ino: m.Ino}}
+	if self, err := m.Parent.OpenRoot(m.Name); err == nil {
+		if info, err := self.Lstat("."); err == nil {
+			if id, ok := idOf(info); ok && id == d.id {
+				d.self = self
+			}
+		}
+		if d.self == nil {
+			_ = self.Close()
+		}
+	}
+	r.dirs = append(r.dirs, d)
 }
 
 // rollback removes only the files and directories this run created and only
@@ -194,6 +221,10 @@ func (r *rollback) run() {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if f.held == nil {
+			r.note("left %s in place: it could not be pinned for a safe identity check", f.path)
+			continue
+		}
 		if id, ok := idOf(info); err != nil || !ok || id != f.id || !info.Mode().IsRegular() {
 			r.note("left %s in place: it is no longer the file this setup created", f.path)
 			continue
@@ -208,6 +239,10 @@ func (r *rollback) run() {
 	for _, d := range r.dirs {
 		info, err := d.parent.Lstat(d.name)
 		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if d.self == nil {
+			r.note("left %s in place: it could not be pinned for a safe identity check", d.path)
 			continue
 		}
 		if id, ok := idOf(info); err != nil || !ok || id != d.id || !info.IsDir() {
@@ -225,7 +260,15 @@ func (r *rollback) close() {
 		_ = root.Close()
 	}
 	for _, d := range r.dirs {
+		if d.self != nil {
+			_ = d.self.Close()
+		}
 		_ = d.parent.Close()
+	}
+	for _, f := range r.files {
+		if f.held != nil {
+			_ = f.held.Close()
+		}
 	}
 	r.roots, r.dirs, r.files = nil, nil, nil
 }
@@ -278,7 +321,7 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		// later check (for example the mode under a restrictive umask) fails.
 		made, err := config.EnsurePrivateDirCreated(target)
 		for _, m := range made {
-			rb.dirs = append(rb.dirs, rollbackDir{path: m.Path, name: m.Name, parent: m.Parent, id: fileID{dev: m.Dev, ino: m.Ino}})
+			rb.addDir(m)
 		}
 		return err
 	}
@@ -558,11 +601,11 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		id, err := publish(r, filepath.Base(p), body)
+		id, held, err := publish(r, filepath.Base(p), body)
 		if err != nil {
 			return err
 		}
-		rb.files = append(rb.files, rollbackFile{path: p, name: filepath.Base(p), root: r, id: id})
+		rb.files = append(rb.files, rollbackFile{path: p, name: filepath.Base(p), root: r, id: id, held: held})
 		return nil
 	}
 	for p, body := range files {
@@ -581,8 +624,8 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	if err := publishFile(path, append(data, '\n')); err != nil {
 		return err
 	}
-	// Success: keep everything this run created.
-	rb.files = nil
+	// Success: keep everything this run created; close() releases the
+	// pinning descriptors without removing anything.
 	rb.close()
 	return nil
 }

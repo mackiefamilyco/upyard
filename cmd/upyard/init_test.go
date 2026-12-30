@@ -797,7 +797,7 @@ func TestRollbackDirsDeepestFirst(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range made {
-			rb.dirs = append(rb.dirs, rollbackDir{path: m.Path, name: m.Name, parent: m.Parent, id: fileID{m.Dev, m.Ino}})
+			rb.addDir(m)
 		}
 	}
 	foreign := filepath.Join(b, "keep.txt")
