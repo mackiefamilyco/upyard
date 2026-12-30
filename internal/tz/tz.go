@@ -36,10 +36,29 @@ func Validate(name string) (string, error) {
 	if err := validateIANAName(trimmed); err != nil {
 		return "", err
 	}
+	// Only exact members of the curated list are accepted; shape-valid
+	// names such as "Etc/GMT+1" are rejected before the zone database is
+	// consulted.
+	if !isSupportedName(trimmed) {
+		return "", fmt.Errorf("time zone %q is not in the supported time-zone list: use %q or an IANA name such as %q", name, UTC, "Europe/Berlin")
+	}
 	if _, err := time.LoadLocation(trimmed); err != nil {
 		return "", fmt.Errorf("time zone %q is not a valid IANA time-zone name: %w", name, err)
 	}
 	return trimmed, nil
+}
+
+var supportedNameSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(rawSupportedZones))
+	for _, n := range rawSupportedZones {
+		m[n] = struct{}{}
+	}
+	return m
+}()
+
+func isSupportedName(name string) bool {
+	_, ok := supportedNameSet[name]
+	return ok
 }
 
 // validateIANAName enforces the structural shape of a canonical IANA name:

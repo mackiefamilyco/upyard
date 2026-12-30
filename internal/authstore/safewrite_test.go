@@ -1424,3 +1424,129 @@ func TestBackupFsyncsDirBeforeReplacingStore(t *testing.T) {
 		})
 	})
 }
+
+// oversizedDoc returns a document whose encoding exceeds maxStoreFileBytes.
+func oversizedDoc(t *testing.T) *Document {
+	t.Helper()
+	doc, err := NewSeedDocument("admin", fastHash(t, "size-pass"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	pad, err := json.Marshal(strings.Repeat("x", maxStoreFileBytes+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Users[0].Extra = map[string]json.RawMessage{"pad": pad}
+	return doc
+}
+
+func assertUnchangedNoBackup(t *testing.T, dir, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("store file changed after rejected oversized write")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".bak-") || strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("unexpected leftover file %q", e.Name())
+		}
+	}
+}
+
+func TestOversizedEncodedStoreRejectedOnAllWritePaths(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	t.Run("SaveFile", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "size-pass")
+		orig, _ := os.ReadFile(path)
+		if _, err := SaveFile(path, oversizedDoc(t), now); !errors.Is(err, ErrStoreTooLarge) {
+			t.Fatalf("SaveFile err = %v, want ErrStoreTooLarge", err)
+		}
+		assertUnchangedNoBackup(t, dir, path, orig)
+	})
+
+	t.Run("WriteFileAtomicWithBackup", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "size-pass")
+		orig, _ := os.ReadFile(path)
+		if _, err := WriteFileAtomicWithBackup(path, make([]byte, maxStoreFileBytes+1), now); !errors.Is(err, ErrStoreTooLarge) {
+			t.Fatalf("err = %v, want ErrStoreTooLarge", err)
+		}
+		assertUnchangedNoBackup(t, dir, path, orig)
+	})
+
+	t.Run("SaveFileIfUnchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "size-pass")
+		orig, _ := os.ReadFile(path)
+		_, snap, err := LoadFileSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SaveFileIfUnchanged(path, oversizedDoc(t), snap, now); !errors.Is(err, ErrStoreTooLarge) {
+			t.Fatalf("err = %v, want ErrStoreTooLarge", err)
+		}
+		assertUnchangedNoBackup(t, dir, path, orig)
+	})
+
+	t.Run("ReloaderUpdate", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "size-pass")
+		orig, _ := os.ReadFile(path)
+		r, err := NewReloader(path, "", "admin", secret.Secret{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad, _ := json.Marshal(strings.Repeat("x", maxStoreFileBytes+1))
+		_, _, err = r.Update(now, func(doc *Document) error {
+			doc.Users[0].Extra = map[string]json.RawMessage{"pad": pad}
+			return nil
+		})
+		if !errors.Is(err, ErrStoreTooLarge) {
+			t.Fatalf("Update err = %v, want ErrStoreTooLarge", err)
+		}
+		if !strings.Contains(err.Error(), "not modified") {
+			t.Errorf("error %q should say the file was not modified", err)
+		}
+		assertUnchangedNoBackup(t, dir, path, orig)
+	})
+}
+
+// TestMigrateRejectsOversizedEncoding: a legacy store that fits under the read
+// cap but whose canonical (indented) encoding exceeds it is left unchanged,
+// with no backup and a clear error.
+func TestMigrateRejectsOversizedEncoding(t *testing.T) {
+	dir := t.TempDir()
+	path, legacy := writeLegacySeedStore(t, dir, "admin", "size-pass")
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(legacy, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["pad"] = json.RawMessage("[" + strings.Repeat("0,", 200000) + "0]") // ~400 KB compact, >1 MiB indented
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > maxStoreFileBytes {
+		t.Fatalf("fixture too large to read: %d", len(raw))
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, migrated, err := Migrate(path, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	if !errors.Is(err, ErrStoreTooLarge) {
+		t.Fatalf("Migrate err = %v, want ErrStoreTooLarge", err)
+	}
+	if migrated {
+		t.Error("migrated = true, want false")
+	}
+	assertUnchangedNoBackup(t, dir, path, raw)
+}

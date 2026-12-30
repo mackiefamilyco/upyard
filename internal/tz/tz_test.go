@@ -13,7 +13,6 @@ func TestValidateAccepted(t *testing.T) {
 		"America/Phoenix",
 		"Australia/Sydney",
 		"Asia/Kathmandu",
-		"Etc/GMT+5",
 		"Pacific/Chatham",
 	} {
 		got, err := Validate(name)
@@ -47,6 +46,10 @@ func TestValidateRejected(t *testing.T) {
 		"Europe/Ber lin", // whitespace
 		"Europe\\Berlin", // backslash
 		"Nope/Nowhere",   // well-formed but unknown
+		"Etc/GMT+1",      // shape-valid but not in the supported list
+		"Etc/GMT+5",      // shape-valid but not in the supported list
+		"US/Eastern",     // legacy alias outside the list
+		"europe/berlin",  // case must match exactly
 	} {
 		if _, err := Validate(name); err == nil {
 			t.Errorf("Validate(%q) succeeded, want rejection", name)
@@ -130,5 +133,19 @@ func TestSupportedZones(t *testing.T) {
 	zones[0] = "Mutated/Zone"
 	if again := SupportedZones(); again[0] != UTC {
 		t.Errorf("SupportedZones()[0] after caller mutation = %q, want %q", again[0], UTC)
+	}
+}
+
+func TestEverySupportedZoneLoads(t *testing.T) {
+	for _, name := range rawSupportedZones {
+		if _, err := time.LoadLocation(name); err != nil {
+			t.Errorf("rawSupportedZones entry %q does not load: %v", name, err)
+		}
+		if _, err := Validate(name); err != nil {
+			t.Errorf("Validate(%q) rejected a listed zone: %v", name, err)
+		}
+	}
+	if got := len(SupportedZones()); got != len(rawSupportedZones) {
+		t.Errorf("SupportedZones() has %d entries, want %d", got, len(rawSupportedZones))
 	}
 }

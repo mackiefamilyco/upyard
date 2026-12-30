@@ -43,13 +43,16 @@ stop `upyard` with a clear error):
   RFC 3339 `Z` output exactly; otherwise log timestamps use the explicit
   numeric offset described above.
 
-Accepted values are only `UTC` or valid **IANA** time-zone names such as
-`Europe/Berlin`, `America/Phoenix` or `Australia/Sydney`. These are rejected:
+Accepted values are only `UTC` or a canonical **IANA** time-zone name from the
+list offered by the account-page selector, such as `Europe/Berlin`,
+`America/Phoenix` or `Australia/Sydney`. Names must match exactly. These are
+rejected:
 
 - `Local` (binds to the container/host clock and renders unpredictably),
 - abbreviations (`CET`, `EST`, `GMT`),
 - fixed offsets (`+02:00`, `-0500`),
-- anything that is not in the IANA database.
+- anything that is not in the supported list, including valid-looking names
+  such as `Etc/GMT+1` or `US/Eastern`.
 
 Existing v0.1.0 configs keep working unchanged: omitting both fields is
 equivalent to `"timezone": "UTC"` / no `log_timezone`.

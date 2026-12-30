@@ -63,6 +63,19 @@ var (
 	usernameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
 
+// ErrStoreTooLarge is returned when the encoded auth store would exceed the
+// maximum size the reader accepts; the existing file is left untouched.
+var ErrStoreTooLarge = errors.New("encoded auth store exceeds maximum size")
+
+// checkEncodedSize rejects data larger than maxStoreFileBytes so a write can
+// never produce a store that LoadFile would refuse to read back.
+func checkEncodedSize(path string, data []byte) error {
+	if len(data) > maxStoreFileBytes {
+		return fmt.Errorf("%w: refusing to write %d bytes to %q (limit %d bytes); the existing file was not modified", ErrStoreTooLarge, len(data), path, maxStoreFileBytes)
+	}
+	return nil
+}
+
 // isReadOnlyError reports whether err is a write/backup failure caused by a
 // read-only filesystem (EROFS) or a write-permission denial (EACCES/EPERM).
 // Read *permission* errors on the store itself never reach this: reads fail
@@ -913,6 +926,9 @@ func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupP
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if err := checkEncodedSize(path, data); err != nil {
+		return "", err
+	}
 
 	var srcInfo os.FileInfo
 	f, unlock, err := openAndLockStoreFile(path)
@@ -1072,6 +1088,9 @@ func migrate(path string, now time.Time) (backupPath string, migrated bool, info
 	if err != nil {
 		return "", false, info, err
 	}
+	if err := checkEncodedSize(path, encoded); err != nil {
+		return "", false, info, err
+	}
 
 	// The store needs normalizing: back up the exact bytes that were read and
 	// validated — never a re-read — so the backup always matches the parsed
@@ -1159,6 +1178,9 @@ func SaveFileIfUnchanged(path string, doc *Document, expected FileSnapshot, now 
 	if err != nil {
 		return "", false, err
 	}
+	if err := checkEncodedSize(path, encoded); err != nil {
+		return "", false, err
+	}
 
 	if !expected.existed {
 		if _, statErr := os.Lstat(path); statErr == nil {
@@ -1220,6 +1242,9 @@ func writeAtomic0600(targetPath string, data []byte, prevInfo os.FileInfo) error
 }
 
 func writeAtomic0600Checked(targetPath string, data []byte, prevInfo os.FileInfo, mustNotExist bool) error {
+	if err := checkEncodedSize(targetPath, data); err != nil {
+		return err
+	}
 	dir := filepath.Dir(targetPath)
 	// Create the parent directory (mode 0700) if it does not yet exist so a
 	// freshly mounted empty data volume works without manual subdirectories.
@@ -1545,6 +1570,9 @@ func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPa
 
 	encoded, err := Encode(base)
 	if err != nil {
+		return "", externalReload, err
+	}
+	if err := checkEncodedSize(r.storeFile, encoded); err != nil {
 		return "", externalReload, err
 	}
 
