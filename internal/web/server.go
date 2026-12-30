@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mackiefamilyco/upyard/internal/alerts"
 	"github.com/mackiefamilyco/upyard/internal/audit"
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/authstore"
@@ -72,6 +73,9 @@ type Options struct {
 	Now            func() time.Time
 	LoginSleep     func(ctx context.Context, d time.Duration) error
 	HashPassword   func(password string) (string, error)
+	// AlertStatus, if set, reports secret-free alert delivery status per
+	// destination label. Nil when alerts are disabled.
+	AlertStatus func() []alerts.DestStatus
 }
 
 // Server serves the Upyard dashboard, API, health endpoints, and auth flows.
@@ -89,6 +93,7 @@ type Server struct {
 	auditLog       *audit.Logger
 	now            func() time.Time
 	hashPassword   func(password string) (string, error)
+	alertStatus    func() []alerts.DestStatus
 
 	sessions        *auth.SessionStore
 	loginProtector  *auth.LoginProtector
@@ -267,6 +272,7 @@ func New(opts Options) (*Server, error) {
 		logger:             logger,
 		auditLog:           opts.Audit,
 		now:                nowFn,
+		alertStatus:        opts.AlertStatus,
 		hashPassword:       hashPwFn,
 		dashboardTmpl:      dashboardTmpl,
 		aboutTmpl:          aboutTmpl,
@@ -569,6 +575,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data.Wall = wall
+	s.applyAlertStatus(&data.basePageData, loc)
 	if !data.Wall && data.ShowAccount {
 		s.applyNotices(&data.basePageData, sess.Username)
 	}
@@ -588,6 +595,7 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 	data := s.newBasePageData("About", "about", 0, false, sess)
 	data.Notes = releaseNotes()
 	data.NotesVersion = runningTag()
+	s.applyAlertStatus(&data, s.effectiveTimezone(sess, nil))
 	s.renderHTML(w, r, http.StatusOK, s.aboutTmpl, data)
 }
 
@@ -1384,6 +1392,36 @@ type basePageData struct {
 	UpdateTag      string
 	Notes          string
 	NotesVersion   string
+	AlertIssues    []alertIssue
+}
+
+// alertIssue is one destination with a delivery problem. It carries the
+// label only, never the destination's address, topic or token.
+type alertIssue struct {
+	Label   string
+	Failing bool
+	Since   template.HTML // <time> element, escaped
+	Dropped uint64
+	Stopped bool
+}
+
+// applyAlertStatus fills the alert problem banner for a signed-in user.
+func (s *Server) applyAlertStatus(d *basePageData, loc *time.Location) {
+	// Only called after requireAuth succeeded, so signed-out visitors never get here.
+	if s.alertStatus == nil {
+		return
+	}
+	for _, st := range s.alertStatus() {
+		if !st.Issue() {
+			continue
+		}
+		is := alertIssue{Label: st.Label, Dropped: st.Dropped, Stopped: st.Stopped, Failing: !st.FailingSince.IsZero()}
+		if is.Failing {
+			disp, iso := formatDisplayTime(st.FailingSince, loc, displayTimeMinuteLayout)
+			is.Since = renderTimeTag("", iso, disp)
+		}
+		d.AlertIssues = append(d.AlertIssues, is)
+	}
 }
 
 func (s *Server) newBasePageData(title, activeNav string, refreshSeconds int, hideNav bool, sess *auth.Session) basePageData {

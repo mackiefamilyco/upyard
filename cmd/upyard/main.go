@@ -1109,10 +1109,15 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 	}()
 
 	store := state.NewStore(metas, cfg.PollInterval, cfg.HistoryLength)
+	alertObs, dispatcher, err := setupAlerts(cfg.Alerts, logger)
+	if err != nil {
+		logger.Error("failed to initialize alert delivery")
+		return 1
+	}
 	p := poller.New(store, targets, poller.Options{
 		Interval: cfg.PollInterval,
 		Logger:   logger,
-		Observer: alertObserver(cfg.Alerts.Enabled),
+		Observer: alertObs,
 	})
 
 	var sharedMCPHandler http.Handler
@@ -1160,6 +1165,7 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		MCPHandler:     sharedMCPHandler,
 		Logger:         logger,
 		Audit:          auditLogger,
+		AlertStatus:    dispatcher.Status,
 	})
 	if err != nil {
 		logger.Error("failed to initialize web server", slog.String("error", err.Error()))
@@ -1190,6 +1196,13 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		defer wg.Done()
 		p.Run(ctx)
 	}()
+	if dispatcher != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dispatcher.Run(ctx)
+		}()
+	}
 
 	srvErrCh := make(chan error, 2)
 	go func() {
@@ -1632,15 +1645,30 @@ func safeConfigError(err error) string {
 	return regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'[^']*'`).ReplaceAllString(message, "[redacted]")
 }
 
-// alertObserver returns the poller hook feeding the alert decision engine, or
-// nil (fully inert) when alerts are disabled. Decisions are not delivered yet:
-// events are discarded until the delivery worker exists.
-func alertObserver(enabled bool) func(string, time.Time, bool, []metrics.Monitor) {
-	if !enabled {
-		return nil
+// setupAlerts returns the poller hook and delivery dispatcher, or nil, nil
+// (nothing created, no outbound alert traffic possible) when alerts are
+// disabled. Plain-http destinations log a startup warning.
+func setupAlerts(cfg config.AlertsConfig, logger *slog.Logger) (func(string, time.Time, bool, []metrics.Monitor), *alerts.Dispatcher, error) {
+	if !cfg.Enabled {
+		return nil, nil, nil
 	}
+	for _, d := range cfg.Destinations {
+		if msg := d.StartupWarning(); msg != "" {
+			logger.Warn(msg)
+		}
+	}
+	disp, err := alerts.NewDispatcher(cfg.Destinations, alerts.DispatcherOptions{
+		QueueSize:    cfg.QueueSize,
+		MaxPerPeriod: cfg.MaxPerPeriod,
+		Period:       cfg.Period,
+		Logger:       logger,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	logger.Info("webhook alerts enabled", slog.Int("destinations", len(cfg.Destinations)))
 	engine := alerts.NewEngine()
 	return func(instance string, at time.Time, ok bool, monitors []metrics.Monitor) {
-		_ = engine.Observe(alerts.Observation{Instance: instance, At: at, OK: ok, Monitors: monitors})
-	}
+		disp.Submit(engine.Observe(alerts.Observation{Instance: instance, At: at, OK: ok, Monitors: monitors}))
+	}, disp, nil
 }

@@ -10,7 +10,7 @@
 
 - [x] (a) Config (`alerts` object, off by default), private secret file loading, destination validation, locked-down POST-only client with dial-time address policy and payload builders. Nothing wired into polling; nothing sent.
 - [x] (b) In-memory decision engine (`internal/alerts/engine.go`): stable identity by `monitor_id` (fallback type+name, unprovable identity changes never alert), silent baselines, pending/maintenance/unknown keep last definite state, 2-failure instance outage with one unreachable and one recovery event, stable ordering. Inert poller `Observer` hook, nil unless alerts are enabled; events are discarded until (c).
-- [ ] (c) Delivery worker: bounded queue, retries, per-period cap, text neutralization, "alerts failing" status, CLI test command.
+- [x] (c) Delivery (`internal/alerts/dispatcher.go`, `text.go`): worker and bounded queue per destination, retries (3; network, 429, 5xx; `Retry-After` capped at 5 minutes), 401/403/404 stop a destination until restart, 30-minute max age, per-period cap with "and N more" summaries, down-before-recovery ordering, grouped messages, per-service text neutralization, "alerts failing"/dropped status for signed-in users on the dashboard and About page, plain-http startup warning. No CLI test command was added (a way to trigger a destination is deliberately out of scope).
 - [ ] (d) User documentation and audit snapshot of alert settings.
 
 ## Docker wizard documentation (v0.1.0)

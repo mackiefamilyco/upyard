@@ -52,6 +52,7 @@
   <main id="main-content" class="site-main">
     <div class="container">
       {{if .UpdateTag}}<aside class="notice tone-note update-banner"><span>A new Upyard release is available.</span> <a href="https://github.com/mackiefamilyco/upyard/releases/tag/{{.UpdateTag}}" target="_blank" rel="noopener noreferrer">{{.UpdateTag}} available</a> <button type="button" class="btn" data-dismiss>Dismiss</button></aside>{{end}}
+      {{if .AlertIssues}}<section class="notice tone-crit alert-status" role="status"><strong>Alert delivery problems</strong><ul>{{range .AlertIssues}}<li>{{.Label}}:{{if .Failing}} alerts failing since {{.Since}}.{{end}}{{if .Stopped}} stopped until restart.{{end}}{{if .Dropped}} {{.Dropped}} dropped.{{end}}</li>{{end}}</ul></section>{{end}}
       {{if and .Notes (eq .ActiveNav "dashboard")}}<section class="panel whats-new"><div class="whats-new-head"><h2>What's new in {{.NotesVersion}}</h2><form method="post" action="/whats-new/dismiss"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button type="submit" class="btn">Dismiss</button></form></div><pre class="release-notes">{{.Notes}}</pre></section>{{end}}
       {{template "content" .}}
     </div>

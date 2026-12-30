@@ -99,7 +99,9 @@ MCP over HTTP is **disabled** unless `mcp.http_enabled` is `true`. Standalone st
 
 ## `alerts` Object (Optional Webhook Alerts)
 
-*v0.2.0, work in progress.* This release step adds only configuration, secret loading, destination validation and the locked-down outbound client. **Nothing is sent yet**: with `enabled: true` the poller only feeds an in-memory up/down decision engine (first load, restarts, stale data, new, renamed and removed monitors never alert; monitors are tracked by their Uptime Kuma `monitor_id`, or type plus name when there is none; an instance is unreachable after 2 failed polls in a row) and its events are discarded, so enabling alerts has no visible effect until the delivery parts land. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change or test one.
+*v0.2.0, work in progress.* With `enabled: true` the poller feeds an in-memory up/down decision engine (first load, restarts, stale data, new, renamed and removed monitors never alert; monitors are tracked by their Uptime Kuma `monitor_id`, or type plus name when there is none; an instance is unreachable after 2 failed polls in a row) and its events are delivered to the destinations by background workers that never block polling. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change, test or trigger one.
+
+**Delivery behaviour.** Each destination has its own bounded queue (`queue_size`) and worker. Failed sends are retried up to 3 times (2s, 4s, 8s) for network errors, timeouts, `429` and `5xx` only; `Retry-After` is honoured up to 5 minutes. `401`, `403` and `404` stop that destination until restart. Messages older than 30 minutes are dropped. At most `max_per_period` messages go to a destination per `period`; further alerts are dropped and counted, and a later message says "and N more alerts were not sent". Down alerts go ahead of recoveries, and the events of one poll are grouped into one message. Alerts are in memory only: queued alerts are lost on restart. Messages contain only the instance name, monitor name (unless `include_monitor_names` is `false`), state and a UTC time; names are stripped of control, bidi and zero-width characters, shortened, and neutralized so they cannot create links, mentions or markdown. Signed-in users see "alerts failing since <time>", "stopped until restart" and the dropped count per destination label on the dashboard and About page; the address, topic and token are never shown.
 
 Alerts are off unless `alerts.enabled` is `true`. Configs without an `alerts` object behave exactly as before. While alerts are off, `destinations` is not validated and no secret file is read. Unknown fields are rejected.
 
@@ -107,7 +109,7 @@ Alerts are off unless `alerts.enabled` is `true`. Configs without an `alerts` ob
 | --- | --- | --- | --- |
 | `enabled` | bool | `false` | Master switch. When `true`, at least one destination is required. |
 | `queue_size` | integer | `100` | Bounded in-memory queue (1–1000). |
-| `max_per_period` | integer | `20` | Messages per destination per `period` before messages are grouped (1–1000). |
+| `max_per_period` | integer | `20` | Messages per destination per `period`; further alerts are dropped, counted and summarized as "and N more" (1–1000). |
 | `period` | duration | `"1h"` | Rate-limit window (`1m`–`24h`). |
 | `destinations` | array | — | 1–8 destinations (below). |
 
