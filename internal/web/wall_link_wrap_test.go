@@ -29,8 +29,25 @@ func TestKumaLinksKeepWordsAndArrowsTogether(t *testing.T) {
 	if !strings.Contains(body, "max-width: 100%;") {
 		t.Error(".kuma-link lost max-width: 100%")
 	}
-	if !strings.Contains(string(css), ".wall .monitor-card-head { align-items: stretch; }") {
-		t.Error("wall card heads must stretch names so long links wrap inside the card")
+	_, head, ok := strings.Cut(string(css), ".wall .monitor-card-head {")
+	if !ok {
+		t.Fatal("missing wall card head rule")
+	}
+	head, _, _ = strings.Cut(head, "}")
+	for _, want := range []string{"container-type: inline-size;", "align-items: stretch;"} {
+		if !strings.Contains(head, want) {
+			t.Errorf("wall card head missing %q", want)
+		}
+	}
+	_, name, ok := strings.Cut(string(css), ".wall .monitor-name {")
+	if !ok {
+		t.Fatal("missing wall monitor name rule")
+	}
+	name, _, _ = strings.Cut(name, "}")
+	for _, want := range []string{"font-size: clamp(1.6rem, 3vw, 3rem);", "font-size: min(clamp(1.6rem, 3vw, 3rem), 10.8cqi);", "max-width: 100%;"} {
+		if !strings.Contains(name, want) {
+			t.Errorf("wall monitor name missing %q", want)
+		}
 	}
 
 	html, err := webassets.Assets.ReadFile("templates/dashboard.html")
