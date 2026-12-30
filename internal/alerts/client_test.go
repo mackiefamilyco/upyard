@@ -446,3 +446,53 @@ func TestPayloads(t *testing.T) {
 		t.Fatalf("allowed_mentions: %s", b)
 	}
 }
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return now.Add(d).UTC().Format(http.TimeFormat) }
+	cases := []struct {
+		name, in string
+		want     time.Duration
+	}{
+		{"empty", "", 0},
+		{"seconds", "120", 120 * time.Second},
+		{"zero seconds", "0", 0},
+		{"padded seconds", " 7 ", 7 * time.Second},
+		{"huge seconds capped", "99999999", maxRetryAfter},
+		{"overflowing seconds capped", "99999999999999999999999999", maxRetryAfter},
+		{"future http date", at(90 * time.Second), 90 * time.Second},
+		{"far future date capped", "Fri, 31 Dec 9999 23:59:59 GMT", maxRetryAfter},
+		{"past date", at(-time.Minute), 0},
+		{"current time", at(0), 0},
+		{"rfc850 date", now.Add(30 * time.Second).Format("Monday, 02-Jan-06 15:04:05 GMT"), 30 * time.Second},
+		{"asctime date", now.Add(45 * time.Second).Format("Mon Jan _2 15:04:05 2006"), 45 * time.Second},
+		{"negative", "-5", 0},
+		{"plus sign", "+5", 0},
+		{"fraction", "1.5", 0},
+		{"digits and text", "12abc", 0},
+		{"garbage", "soon", 0},
+		{"bad date", "Fri, 99 Foo 2026 25:61:61 GMT", 0},
+	}
+	for _, tc := range cases {
+		if got := parseRetryAfter(tc.in, now); got != tc.want {
+			t.Errorf("%s: parseRetryAfter(%q) = %v, want %v", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestClientRetryAfterHTTPDateUsesInjectedClock(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", now.Add(75*time.Second).Format(http.TimeFormat))
+		w.WriteHeader(503)
+	}))
+	defer srv.Close()
+	_, port := hostPort(t, srv)
+	d := ntfyDest(t, "http://ntfy.test:"+port, func(s *Spec) { s.AllowHTTP = true })
+	c, _ := NewClient(d, ClientOptions{lookup: fixedLookup("127.0.0.1"), classify: loopbackAsPrivate, now: func() time.Time { return now }})
+	res, err := c.Post(context.Background(), []byte(`{}`))
+	assertClass(t, err, ClassHTTPStatus)
+	if res.RetryAfter != 75*time.Second {
+		t.Fatalf("RetryAfter = %v", res.RetryAfter)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mackiefamilyco/upyard/internal/version"
@@ -86,6 +87,7 @@ type ClientOptions struct {
 	// httptest servers and a fake resolver; no other package can set them.
 	lookup   func(ctx context.Context, host string) ([]netip.Addr, error)
 	classify func(netip.Addr) AddrClass
+	now      func() time.Time // clock for Retry-After dates; default time.Now
 }
 
 // Client delivers POST requests to exactly one destination.
@@ -94,6 +96,7 @@ type Client struct {
 	http     *http.Client
 	maxBody  int64
 	endpoint string
+	now      func() time.Time
 }
 
 var errRedirectRefused = errors.New("redirect refused")
@@ -196,7 +199,12 @@ func NewClient(d Destination, opts ClientOptions) (*Client, error) {
 	if d.typ == TypeNtfy {
 		endpoint += "/"
 	}
+	now := opts.now
+	if now == nil {
+		now = time.Now
+	}
 	return &Client{
+		now:      now,
 		dest:     d,
 		maxBody:  maxBody,
 		endpoint: endpoint,
@@ -230,7 +238,7 @@ func (c *Client) Post(ctx context.Context, body []byte) (Result, error) {
 		return Result{}, classifyErr(err) // url.Error (and its URL) is dropped here
 	}
 	defer func() { _ = resp.Body.Close() }()
-	res := Result{StatusCode: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+	res := Result{StatusCode: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), c.now())}
 	n, cerr := io.Copy(io.Discard, io.LimitReader(resp.Body, c.maxBody+1))
 	if cerr != nil {
 		return res, classifyErr(cerr)
@@ -244,14 +252,39 @@ func (c *Client) Post(ctx context.Context, body []byte) (Result, error) {
 	return res, nil
 }
 
-func parseRetryAfter(v string) time.Duration {
-	secs, err := strconv.ParseUint(v, 10, 32)
+// parseRetryAfter reads a Retry-After header: either delta-seconds or an
+// HTTP-date (all three formats http.ParseTime accepts). The result is never
+// negative and never above maxRetryAfter. Absent, invalid, negative, past
+// and exactly-now values give 0, so the caller uses its own backoff.
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if v[0] >= '0' && v[0] <= '9' {
+		secs, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			var ne *strconv.NumError
+			if errors.As(err, &ne) && errors.Is(ne.Err, strconv.ErrRange) {
+				return maxRetryAfter // all digits but too large: cap, don't reject
+			}
+			return 0 // digits mixed with other text: invalid (dates start with a weekday)
+		}
+		if secs >= uint64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
+		}
+		return time.Duration(secs) * time.Second
+	}
+	t, err := http.ParseTime(v)
 	if err != nil {
 		return 0
 	}
-	d := time.Duration(secs) * time.Second
+	d := t.Sub(now) // saturates instead of overflowing
+	if d <= 0 {
+		return 0
+	}
 	if d > maxRetryAfter {
-		d = maxRetryAfter
+		return maxRetryAfter
 	}
 	return d
 }

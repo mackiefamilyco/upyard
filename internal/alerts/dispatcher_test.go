@@ -565,3 +565,23 @@ func TestNewDispatcherFailsWhenPosterFails(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestDispatcherUsesParsedHTTPDateRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	hdr := now.Add(45 * time.Second).Format(http.TimeFormat)
+	r := newRig(t, discordDest(t, "main", true), nil, func(n int) (Result, error) {
+		if n == 1 {
+			return Result{StatusCode: 429, RetryAfter: parseRetryAfter(hdr, now)}, &SendError{Class: ClassHTTPStatus, StatusCode: 429}
+		}
+		return Result{StatusCode: 200}, nil
+	})
+	r.start()
+	defer r.stop(t)
+	r.d.Submit([]Event{down("Demo", "M")})
+	eventually(t, func() bool { return r.fake.count() == 2 })
+	r.smu.Lock()
+	defer r.smu.Unlock()
+	if len(r.sleeps) != 1 || r.sleeps[0] != 45*time.Second {
+		t.Fatalf("sleeps %v", r.sleeps)
+	}
+}

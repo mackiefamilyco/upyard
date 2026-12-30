@@ -11,6 +11,7 @@ import (
 
 	"github.com/mackiefamilyco/upyard/internal/alerts"
 	"github.com/mackiefamilyco/upyard/internal/config"
+	"github.com/mackiefamilyco/upyard/internal/secret"
 )
 
 func alertServer(t *testing.T, mode config.AuthMode, status func() []alerts.DestStatus) http.Handler {
@@ -86,5 +87,79 @@ func TestNoAlertBannerWhenNoIssuesOrDisabled(t *testing.T) {
 				t.Fatalf("%s %s: %d", name, p, rec.Code)
 			}
 		}
+	}
+}
+
+// A real dispatcher whose destination holds a server, topic and token must
+// never let any of them reach a page, in any auth mode.
+func TestAlertBannerNeverShowsDestinationSecrets(t *testing.T) {
+	const (
+		host  = "ntfy-secret-host.example"
+		topic = "topic-secret-9f3a"
+		token = "tk_token-secret-77"
+	)
+	d, err := alerts.NewDestination(alerts.Spec{
+		Label: "ops-phone", Type: alerts.TypeNtfy, Server: "https://" + host,
+		Topic: secret.New(topic), Token: secret.New(token),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Never started, so no network use; a full queue counts drops.
+	disp, err := alerts.NewDispatcher([]alerts.Destination{d}, alerts.DispatcherOptions{QueueSize: 1, MaxPerPeriod: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := []alerts.Event{{Kind: alerts.KindMonitorDown, Instance: "Demo", Monitor: "M", At: time.Now()}}
+	for i := 0; i < 4; i++ {
+		disp.Submit(ev)
+	}
+	if st := disp.Status(); len(st) != 1 || st[0].Dropped == 0 {
+		t.Fatalf("expected dropped alerts: %+v", st)
+	}
+
+	check := func(mode, body string) {
+		t.Helper()
+		if !strings.Contains(body, "ops-phone") || !strings.Contains(body, "dropped") {
+			t.Fatalf("%s: banner missing: %s", mode, body)
+		}
+		for _, s := range []string{host, topic, token, "Bearer"} {
+			if strings.Contains(body, s) {
+				t.Fatalf("%s: page leaks %q", mode, s)
+			}
+		}
+	}
+	none := alertServer(t, config.AuthModeNone, disp.Status)
+	for _, p := range []string{"/", "/about", "/?view=wall"} {
+		rec := httptest.NewRecorder()
+		none.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+p, nil))
+		check("none "+p, rec.Body.String())
+	}
+	pw := alertServer(t, config.AuthModePassword, disp.Status)
+	cookie := loginForNotices(t, pw, "admin", "pw-correct-horse")
+	for _, p := range []string{"/", "/about", "/api/status"} {
+		body := getWithSession(t, pw, p, cookie).Body.String()
+		if p == "/api/status" {
+			for _, s := range []string{host, topic, token} {
+				if strings.Contains(body, s) {
+					t.Fatalf("api leaks %q", s)
+				}
+			}
+			continue
+		}
+		check("password "+p, body)
+	}
+}
+
+// With auth.mode none every visitor is the operator, so anyone who can open
+// the page sees the banner (and the destination label).
+func TestAlertBannerVisibleToEveryoneInAuthNone(t *testing.T) {
+	h := alertServer(t, config.AuthModeNone, func() []alerts.DestStatus {
+		return []alerts.DestStatus{{Label: "ops-phone", Stopped: true}}
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "ops-phone:") || !strings.Contains(rec.Body.String(), "stopped until restart") {
+		t.Fatalf("banner not shown in none mode: %d", rec.Code)
 	}
 }

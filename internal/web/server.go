@@ -1405,9 +1405,11 @@ type alertIssue struct {
 	Stopped bool
 }
 
-// applyAlertStatus fills the alert problem banner for a signed-in user.
+// applyAlertStatus fills the alert problem banner for whoever passed
+// requireAuth. With auth.mode none every visitor counts as the operator, so
+// every visitor sees it; it carries labels only.
 func (s *Server) applyAlertStatus(d *basePageData, loc *time.Location) {
-	// Only called after requireAuth succeeded, so signed-out visitors never get here.
+	// Only called after requireAuth succeeded (always, in auth mode none).
 	if s.alertStatus == nil {
 		return
 	}

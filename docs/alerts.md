@@ -16,7 +16,7 @@ Upyard stays read-only toward Uptime Kuma: it only reads each instance's `/metri
 
 ## What is and is not alerted
 
-Upyard compares each poll with the previous one in memory. It alerts only on these events:
+Upyard compares each poll with the previous one in memory. Only two kinds of poll result are fed to the decision engine: a freshly scraped successful poll, and a failed poll. Old data that the dashboard shows as stale is not a separate input, so it never produces an alert by itself; an instance that stops answering becomes unreachable through the failed polls instead. It alerts only on these events:
 
 | Event | Alerts? |
 | --- | --- |
@@ -26,7 +26,7 @@ Upyard compares each poll with the previous one in memory. It alerts only on the
 | An unreachable instance answers again | Yes, one "has recovered" message. Monitors are compared with their last good state, so monitors that changed during the outage are announced and monitors that were already down are not repeated. |
 | First load, or the first successful poll of an instance | No. This sets the baseline silently. |
 | Upyard restart | No. State is rebuilt silently, so changes that happened while Upyard was stopped are missed. |
-| Stale data (an instance serving old results) | No. Stale observations are ignored entirely. |
+| A failed poll (network error, timeout, bad response, unsupported or oversized metrics) | Only as part of the outage rule above: one failure is silent, and a failure before any success is silent. A successful poll resets the count. |
 | A monitor's first definite state | No. It only sets that monitor's baseline. |
 | Pending, maintenance or unknown | No. These are neither up nor down. The last definite state is kept, so down, pending, down does not repeat, and down, pending, up gives one recovery. |
 | A new monitor, a removed monitor | No. |
@@ -128,15 +128,15 @@ All events from one decision form one message of at most 10 lines, followed by "
 ## Delivery, retries and caps
 
 - Each destination has its own worker and bounded queue (`queue_size`), so a slow or failing destination never blocks polling or other destinations.
-- Failed sends are retried up to 3 times (4 attempts in all) after 2, 4 and 8 seconds. Only network errors and timeouts, `429` and `5xx` are retried. `Retry-After` is honoured but capped at 5 minutes. TLS errors, blocked addresses, redirects and other `4xx` responses are not retried.
+- Failed sends are retried up to 3 times (4 attempts in all) after 2, 4 and 8 seconds. Only network errors and timeouts, `429` and `5xx` are retried. `Retry-After` is honoured, as either a number of seconds or an HTTP date, but capped at 5 minutes; a date in the past or the present, a negative number or an unreadable value is ignored and the normal 2, 4 and 8 second wait is used. TLS errors, blocked addresses, redirects and other `4xx` responses are not retried.
 - `401`, `403` and `404` stop that destination until Upyard restarts. Its later alerts are counted as dropped.
 - A message older than 30 minutes is dropped.
 - At most `max_per_period` messages go to one destination in each `period` (a fixed window). Further alerts are dropped and counted. Once the window allows, the next message says "and N more alerts were not sent because the limit of ... messages per period was reached."
 - Down alerts go ahead of recoveries. When the queue is full a down alert replaces the oldest queued recovery. Otherwise the new alert is dropped and counted.
 
-## The signed-in status banner
+## The status banner
 
-When a destination has problems, signed-in users see an "Alert delivery problems" banner on the dashboard and the About page. For each destination label it can show "alerts failing since *time*" (the last send failed), "stopped until restart" (after `401`, `403` or `404`) and the number of alerts dropped. The failing note clears after a send succeeds. The dropped count is cumulative since Upyard started, so the banner stays visible until a restart once any alert has been dropped. It never shows the address, topic or token. It is not shown to signed-out visitors and it is not part of the JSON API.
+When a destination has problems, an "Alert delivery problems" banner appears on the dashboard (including wall mode) and the About page for whoever is allowed to open those pages. With `auth.mode` `password` or `trusted_proxy` that means signed-in users only. With `auth.mode` `none` there is no sign-in and every visitor is treated as the operator, so **anyone who can open the page sees the banner**, including each destination label it lists. For each destination label it can show "alerts failing since *time*" (the last send failed), "stopped until restart" (after `401`, `403` or `404`) and the number of alerts dropped. The failing note clears after a send succeeds. The dropped count is cumulative since Upyard started, so the banner stays visible until a restart once any alert has been dropped. The banner carries only the destination label you chose, a time, a count and these two notes. It never shows a webhook URL, ntfy server address, topic, token or any raw response from the remote service. Choose labels you are happy for every dashboard viewer to read. The banner is not part of the JSON API. In `password` and `trusted_proxy` modes it is not shown to signed-out visitors.
 
 Logs carry only the destination label, a safe error class and the status code.
 
