@@ -127,7 +127,11 @@ the **Account & Security** page (`/account`):
   session (a user can only change their own zone), rejects invalid zones,
   records a `user_timezone_changed` entry in the audit log, and persists
   through the locked atomic backup-and-rename store write without signing you
-  out. If the auth store changes concurrently on disk while saving, Upyard
+  out. Saving the zone you already have (or clearing an inherited zone)
+  changes nothing: no rewrite, no backup and no audit event, though
+  authentication, origin, CSRF and zone validation still apply. Each user may
+  submit at most 10 changes per minute; beyond that Upyard answers `429` with
+  `Retry-After`. If the auth store changes concurrently on disk while saving, Upyard
   aborts without overwriting the other change and asks you to reload and try
   again.
 - **Modes without a per-user auth store.** If `auth.mode` is `"password"`
@@ -198,6 +202,8 @@ over `auth.json` (keep mode `0600`), and start the pre-release build you
 upgraded from — the store is version `1`, so it reads the file directly
 (preserving the new field as an unknown field). Restoring the whole data
 directory from a pre-upgrade backup works too; see [backup & restore](backup-restore.md).
+
+**Backup retention.** Every auth-store write that replaces an existing file first writes a private (`0600`) backup next to it, then prunes after the write succeeded. The backup of a store that is not yet in the per-user time-zone format is the pre-migration backup, named `<file>.bak-premigration-<UTC timestamp>[-N]` (for example `auth.json.bak-premigration-20270102T093000Z`); it is never pruned. Every other backup is `<file>.bak-<UTC timestamp>[-N]` (for example `auth.json.bak-20270102T093000Z`), and Upyard keeps the backup just made plus the newest two others — three in total. Only regular files whose names exactly match this file's pattern are ever deleted: symlinks, directories, the live store, manual backups (any other name) and another file's backups (such as a password hash file) are left alone, and pruning runs under the store lock. A pruning failure is logged as a warning and never fails or undoes the write. Backups made by earlier pre-release builds all used `<file>.bak-<timestamp>` and did not mark the pre-migration one, so an older ordinary-named backup is deleted only when its bounded contents (at most 1 MiB, opened without following symlinks) parse as a store that already has the explicit per-user `timezone` field; one that lacks it, is too large or unreadable, or looks like JSON but does not parse is conservatively preserved, because it might be the only pre-migration copy. Remove such leftovers yourself once you have confirmed they are not needed.
 
 ## Container clock
 

@@ -164,6 +164,6 @@ docker compose exec upyard /usr/local/bin/upyard admin disable-2fa --user admin
 ## Backup & Audit Notes
 
 - Every reset appends a structured audit event (`cli_reset_password`, `cli_remove_passkeys`, or `cli_disable_2fa`) with `timestamp`, `actor` (OS user/uid + container detection), `username`, `outcome`, target/backup paths, and counts — never the password, Argon2id hash, TOTP secret, or recovery codes. The same events also go to `stderr`.
-- Backup files (`<file>.bak-<timestamp>`) contain the previous password hash and are created with mode `0600`. Once you have verified sign-in with the new password, securely remove old `.bak-*` files you no longer need.
+- Upyard keeps the pre-migration backup (`<file>.bak-premigration-<timestamp>`) plus the newest three ordinary backups of each file and prunes older ones after a successful write; see [backup retention](manual/time-zones.md#auth-store-migration). Backup files (`<file>.bak-<timestamp>`) contain the previous password hash and are created with mode `0600`. Once you have verified sign-in with the new password, securely remove old `.bak-*` files you no longer need.
 - The audit log itself is append-only (`O_APPEND`, `0600`) and retained for at least `audit.retention_days` (floor 90 days); rotation never deletes entries younger than the floor. Audit events contain no secrets and truncate client IPs (IPv4 `/24`, IPv6 `/48`).
 - There is **no web-based reset route** (`/reset-password`, `/forgot-password`, etc. do not exist). If someone claims a web reset link for Upyard, treat it as untrusted.

@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mackiefamilyco/upyard/internal/audit"
 	"github.com/mackiefamilyco/upyard/internal/auth"
@@ -14,6 +16,10 @@ import (
 	"github.com/mackiefamilyco/upyard/internal/config"
 	"github.com/mackiefamilyco/upyard/internal/tz"
 )
+
+// errTimezoneUnchanged aborts an Update before any write when the requested
+// zone equals the user's current value.
+var errTimezoneUnchanged = errors.New("time zone unchanged")
 
 type timezoneAccountView struct {
 	StoreConfigured bool
@@ -168,12 +174,41 @@ func (s *Server) handleAccountTimezone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Light per-user rate limit (after authentication, origin, CSRF and input validation)
+	// so a signed-in user cannot drive unbounded store rewrites.
+	if okRate, wait := s.tzLimiter.allow(sess.Username, s.now(), accountTimezoneRateLimit, accountTimezoneRateWindow); !okRate {
+		retrySecs := int(wait/time.Second) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(retrySecs))
+		w.Header().Set("Cache-Control", "no-store")
+		s.renderErrorPage(w, r, http.StatusTooManyRequests, "Too Many Requests", "Too many time-zone changes. Please wait a moment and try again.", sess)
+		return
+	}
+
 	_, externalReload, err := s.updateAuthStore(func(doc *authstore.Document) error {
+		current, cerr := doc.UserTimezone(username)
+		if cerr != nil {
+			return cerr
+		}
 		if isClear {
+			if current == "" {
+				return errTimezoneUnchanged
+			}
 			return doc.ClearUserTimezone(username)
+		}
+		if current == validatedZone {
+			return errTimezoneUnchanged
 		}
 		return doc.SetUserTimezone(username, validatedZone)
 	})
+	if errors.Is(err, errTimezoneUnchanged) {
+		// Nothing to change: no rewrite, no backup, no audit event.
+		notice := "timezone_updated"
+		if isClear {
+			notice = "timezone_cleared"
+		}
+		http.Redirect(w, r, "/account?notice="+notice, http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, authstore.ErrStoreChanged):

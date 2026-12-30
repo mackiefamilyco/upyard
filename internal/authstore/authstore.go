@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -953,7 +954,135 @@ func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupP
 	if err := writeAtomic0600(path, data, srcInfo); err != nil {
 		return backupPath, err
 	}
+	pruneBackupsBestEffort(path, backupPath)
 	return backupPath, nil
+}
+
+// backupRetainRecent is how many recent ordinary backups are kept per file in
+// addition to every pre-migration backup.
+const backupRetainRecent = 3
+
+// preMigrationMarker distinguishes the backup of a store that predates the
+// per-user time-zone format: <file>.bak-premigration-<UTC timestamp>[-N].
+// Such backups are never pruned.
+const preMigrationMarker = "premigration-"
+
+// isPreMigrationBytes reports whether raw is a JSON auth store whose users do
+// not all carry an explicit "timezone" field, i.e. a backup of it would be a
+// pre-migration backup. Anything unparseable is not.
+func isPreMigrationBytes(raw []byte) bool {
+	explicit, err := hasExplicitPerUserTimezones(raw)
+	return err == nil && !explicit
+}
+
+type backupCandidate struct {
+	name string
+	ts   string
+	n    int
+}
+
+// pruneBackupsBestEffort prunes after a successful write; a pruning failure
+// never fails or undoes the write, it is only logged and the files are left.
+func pruneBackupsBestEffort(path, keepPath string) {
+	if keepPath == "" {
+		return
+	}
+	if err := pruneBackups(path, keepPath); err != nil {
+		slog.Warn("could not prune old auth-store backups", slog.String("file", filepath.Base(path)), slog.String("error", err.Error()))
+	}
+}
+
+// pruneBackups keeps keepPath (the backup just made) plus the newest
+// backupRetainRecent-1 other ordinary backups of path, and removes older ones.
+// Only regular files named exactly <file>.bak-<UTC timestamp>[-N] are
+// considered: symlinks, directories, the live file, manual backups, other
+// files' backups and pre-migration (".bak-premigration-") backups are never
+// touched. Legacy ordinary backups from earlier builds may be the only
+// pre-migration copy, so an older candidate is deleted only if its bounded
+// contents parse as a store that already carries explicit per-user time zones
+// or are not an auth store at all; unreadable, oversized or possibly
+// pre-migration candidates are preserved. Callers hold the store lock.
+func pruneBackups(path, keepPath string) error {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	re := regexp.MustCompile(`^` + regexp.QuoteMeta(base) + `\.bak-(\d{8}T\d{6}Z)(?:-(\d+))?$`)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("list backups of %q: %w", base, err)
+	}
+	var cands []backupCandidate
+	for _, e := range entries {
+		m := re.FindStringSubmatch(e.Name())
+		if m == nil || !e.Type().IsRegular() {
+			continue
+		}
+		n := 0
+		if m[2] != "" {
+			v, convErr := strconv.Atoi(m[2])
+			if convErr != nil {
+				continue
+			}
+			n = v
+		}
+		cands = append(cands, backupCandidate{name: e.Name(), ts: m[1], n: n})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].ts != cands[j].ts {
+			return cands[i].ts > cands[j].ts
+		}
+		return cands[i].n > cands[j].n
+	})
+	keepName := filepath.Base(keepPath)
+	// The just-made backup always survives and takes one of the recent slots;
+	// the newest others fill the remaining slots.
+	slots := backupRetainRecent - 1
+	var errs []error
+	for _, c := range cands {
+		if c.name == keepName {
+			continue
+		}
+		if slots > 0 {
+			slots--
+			continue
+		}
+		full := filepath.Join(dir, c.name)
+		if !prunableOrdinary(full) {
+			continue
+		}
+		if rerr := os.Remove(full); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			errs = append(errs, rerr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// prunableOrdinary re-checks (without following symlinks) that full is
+// still a regular file and that its bounded contents are not a possible
+// pre-migration store.
+func prunableOrdinary(full string) bool {
+	fi, err := os.Lstat(full)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	raw, _, err := readBackupSource(f, full)
+	if err != nil {
+		return false
+	}
+	if isPreMigrationBytes(raw) {
+		return false
+	}
+	// A JSON-looking backup that does not parse as an already-migrated store is
+	// ambiguous (possibly truncated or odd pre-migration data): keep it. Non-JSON
+	// backups, such as a password hash file's, are safe to prune.
+	if t := bytes.TrimSpace(raw); len(t) > 0 && t[0] == '{' {
+		explicit, perr := hasExplicitPerUserTimezones(raw)
+		return perr == nil && explicit
+	}
+	return true
 }
 
 // createBackupFile writes srcBytes — the exact bytes the caller already read
@@ -962,6 +1091,9 @@ func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupP
 func createBackupFile(srcPath string, srcBytes []byte, now time.Time) (string, error) {
 	ts := now.UTC().Format("20060102T150405Z")
 	base := srcPath + ".bak-" + ts
+	if isPreMigrationBytes(srcBytes) {
+		base = srcPath + ".bak-" + preMigrationMarker + ts
+	}
 
 	var dst *os.File
 	var dstPath string
@@ -1102,6 +1234,7 @@ func migrate(path string, now time.Time) (backupPath string, migrated bool, info
 	if err := writeAtomic0600(path, encoded, info); err != nil {
 		return backupPath, false, info, markReadOnly(err)
 	}
+	pruneBackupsBestEffort(path, backupPath)
 	after, err := os.Stat(path)
 	if err != nil {
 		return backupPath, true, info, fmt.Errorf("stat migrated auth store %q: %w", path, err)
@@ -1226,6 +1359,7 @@ func SaveFileIfUnchanged(path string, doc *Document, expected FileSnapshot, now 
 	if err := writeAtomic0600(path, encoded, curInfo); err != nil {
 		return backupPath, false, markReadOnly(err)
 	}
+	pruneBackupsBestEffort(path, backupPath)
 	return backupPath, !explicit, nil
 }
 
@@ -1587,6 +1721,7 @@ func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPa
 	if err := writeAtomic0600Checked(r.storeFile, encoded, info, raw == nil); err != nil {
 		return backupPath, externalReload, markReadOnly(err)
 	}
+	pruneBackupsBestEffort(r.storeFile, backupPath)
 
 	after, err := os.Stat(r.storeFile)
 	if err != nil {

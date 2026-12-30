@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1453,5 +1455,135 @@ func TestAccountTimezoneWithoutPerUserAuthStoreHandledGracefully(t *testing.T) {
 	}
 	if !strings.Contains(postRec.Body.String(), "auth.store_file") {
 		t.Errorf("POST /account/timezone without store_file missing clear error message")
+	}
+}
+
+func TestAccountTimezoneUnchangedRequestsSkipWriteBackupAndAudit(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, auditBuf := newAccountTimezoneTestServer(t, now, "Europe/Berlin")
+	tok, sess, err := srv.sessions.CreateForUser("admin", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: tok}
+	post := func(action, zone string) *httptest.ResponseRecorder {
+		form := url.Values{"csrf_token": {sess.CSRFToken}, "action": {action}}
+		if zone != "" {
+			form.Set("timezone", zone)
+		}
+		return postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, form, "http://localhost:8080", "same-origin")
+	}
+	backups := func() int {
+		m, _ := filepath.Glob(storePath + ".bak-*")
+		return len(m)
+	}
+
+	before, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Clearing an already inherited zone is a no-op.
+	if rec := post("clear", ""); rec.Code != http.StatusSeeOther {
+		t.Fatalf("clear of inherited zone = %d, want 303", rec.Code)
+	}
+	after, _ := os.ReadFile(storePath)
+	if !bytes.Equal(before, after) || backups() != 0 || len(parseAuditEvents(t, auditBuf)) != 0 {
+		t.Fatalf("clearing an inherited zone must not rewrite, back up or audit (backups=%d)", backups())
+	}
+
+	// A real change writes once, backs up once and audits once.
+	if rec := post("set", "America/New_York"); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set = %d, want 303", rec.Code)
+	}
+	if backups() != 1 || len(parseAuditEvents(t, auditBuf)) != 1 {
+		t.Fatalf("real change: backups=%d events=%d, want 1/1", backups(), len(parseAuditEvents(t, auditBuf)))
+	}
+	before, _ = os.ReadFile(storePath)
+
+	// Setting the same zone again is a no-op.
+	rec := post("set", "America/New_York")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/account?notice=timezone_updated" {
+		t.Fatalf("repeat set = %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	after, _ = os.ReadFile(storePath)
+	if !bytes.Equal(before, after) || backups() != 1 || len(parseAuditEvents(t, auditBuf)) != 1 {
+		t.Fatalf("repeat set must not rewrite, back up or audit (backups=%d)", backups())
+	}
+
+	// Validation and CSRF are still enforced for unchanged requests.
+	if rec := post("set", "Mars/Olympus"); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid zone = %d, want 400", rec.Code)
+	}
+	bad := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {"wrong"}, "action": {"set"}, "timezone": {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if bad.Code != http.StatusForbidden {
+		t.Errorf("bad CSRF on unchanged request = %d, want 403", bad.Code)
+	}
+}
+
+func TestAccountTimezoneRateLimitPerUserAndRetentionBound(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, _ := newAccountTimezoneTestServer(t, now, "Europe/Berlin", "alice")
+	mk := func(user string) (*http.Cookie, string) {
+		tok, sess, err := srv.sessions.CreateForUser(user, auth.SessionStateAuthenticated, "password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Cookie{Name: sessionCookieName, Value: tok}, sess.CSRFToken
+	}
+	adminCookie, adminCSRF := mk("admin")
+	aliceCookie, aliceCSRF := mk("alice")
+	post := func(c *http.Cookie, csrf, zone string) *httptest.ResponseRecorder {
+		return postAccountTimezone(srv, "http://localhost:8080/account/timezone", c, url.Values{
+			"csrf_token": {csrf}, "action": {"set"}, "timezone": {zone},
+		}, "http://localhost:8080", "same-origin")
+	}
+	zones := []string{"America/New_York", "Asia/Tokyo"}
+	for i := 0; i < accountTimezoneRateLimit; i++ {
+		if rec := post(adminCookie, adminCSRF, zones[i%2]); rec.Code != http.StatusSeeOther {
+			t.Fatalf("request %d = %d, want 303", i+1, rec.Code)
+		}
+	}
+	rec := post(adminCookie, adminCSRF, zones[0])
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("over-limit request = %d, want 429", rec.Code)
+	}
+	if ra, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || ra < 1 {
+		t.Errorf("Retry-After = %q, want positive seconds", rec.Header().Get("Retry-After"))
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("429 must not be cacheable, Cache-Control = %q", rec.Header().Get("Cache-Control"))
+	}
+	// Another user's limit is independent.
+	if rec := post(aliceCookie, aliceCSRF, "Asia/Tokyo"); rec.Code != http.StatusSeeOther {
+		t.Errorf("alice request while admin limited = %d, want 303", rec.Code)
+	}
+	// Retention: 11 real writes never leave more than 3 recent backups.
+	backups, _ := filepath.Glob(storePath + ".bak-*")
+	if len(backups) != 3 {
+		t.Errorf("backups after many writes = %d, want 3: %v", len(backups), backups)
+	}
+}
+
+func TestUserRateLimiterBoundedAndWindowed(t *testing.T) {
+	var l userRateLimiter
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 2; i++ {
+		if ok, _ := l.allow("a", now, 2, time.Minute); !ok {
+			t.Fatalf("request %d denied", i)
+		}
+	}
+	if ok, wait := l.allow("a", now.Add(10*time.Second), 2, time.Minute); ok || wait != 50*time.Second {
+		t.Fatalf("third request ok=%v wait=%v, want denied/50s", ok, wait)
+	}
+	if ok, _ := l.allow("a", now.Add(time.Minute), 2, time.Minute); !ok {
+		t.Fatal("window did not reset")
+	}
+	for i := 0; i < userRateMaxTracked*3; i++ {
+		l.allow(fmt.Sprintf("user-%d", i), now, 1, time.Minute)
+	}
+	if len(l.buckets) > userRateMaxTracked {
+		t.Fatalf("tracked %d users, want <= %d", len(l.buckets), userRateMaxTracked)
 	}
 }

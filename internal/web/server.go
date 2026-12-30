@@ -100,6 +100,7 @@ type Server struct {
 	authStoreUpdate func(now time.Time, fn func(doc *authstore.Document) error) (string, bool, error)
 	passkeys        *auth.PasskeyManager
 	verifySem       chan struct{}
+	tzLimiter       userRateLimiter
 
 	dashboardTmpl      *template.Template
 	aboutTmpl          *template.Template
