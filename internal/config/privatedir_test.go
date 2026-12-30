@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mkdirMode(t *testing.T, path string, mode os.FileMode) {
@@ -191,5 +192,26 @@ func TestEnsurePrivateDirCreatedReturnsPartialOnFailure(t *testing.T) {
 	}
 	if len(created) != 1 || created[0].Name != "a" {
 		t.Fatalf("created = %+v, want only a", created)
+	}
+}
+
+func TestCheckAncestorSymlinksRefusesLoopWithoutHanging(t *testing.T) {
+	root := secureTestDir(t)
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := os.Symlink(b, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(a, b); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- checkAncestorSymlinks(filepath.Join(a, "sub", "data")) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "too many symbolic links") {
+			t.Fatalf("expected the symlink-limit refusal, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("checkAncestorSymlinks hung on a symlink loop")
 	}
 }

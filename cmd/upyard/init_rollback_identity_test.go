@@ -163,3 +163,33 @@ func TestRollbackSwappedParentSymlinkDoesNotDeleteElsewhere(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupFailsWhenCreatedDirectoryReplacedAfterCreation(t *testing.T) {
+	root := secureDir(t)
+	cfgDir := filepath.Join(root, "fresh", "cfg")
+	sentinel := filepath.Join(cfgDir, "mine.txt")
+	_, err := runSetupWithHook(t, filepath.Join(cfgDir, "config.json"), "", func(stage string) error {
+		if stage == "dirs-created" {
+			// Move the directory setup just created away and plant another
+			// one, holding a file of its own, at the same path.
+			if err := os.Rename(cfgDir, filepath.Join(root, "moved")); err != nil {
+				return err
+			}
+			if err := os.Mkdir(cfgDir, 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(sentinel, []byte("not upyard's"), 0o600)
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "was replaced while setting up") {
+		t.Fatalf("err = %v, want the replaced-directory refusal", err)
+	}
+	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "not upyard's" {
+		t.Fatalf("replacement's file was changed or deleted: %q %v", b, err)
+	}
+	entries, err := os.ReadDir(cfgDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("replacement directory was written to or removed: %v %v", entries, err)
+	}
+}
