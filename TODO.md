@@ -1,5 +1,17 @@
 # Upyard Release 0 Roadmap & TODO
 
+## Docker wizard documentation (v0.1.0)
+
+- [x] Wizard users have one dedicated Compose file (`deploy/compose.wizard.yml`, no `./secrets` mount) and a hardened standalone `docker run` command, with start and sign-in steps on every wizard page; scripted wizard examples no longer contain secrets in the command text.
+- [x] `upyard init` refuses a separate `-data-dir` when the config directory already contains `auth.json`; the pre-release migration refuses existing destination files.
+- [x] Demo screenshots refreshed from the newer captures, with references updated and metadata removed.
+
+## Deferred to v0.1.1
+
+- [ ] `upyard init` directory checks: `internal/config/quick.go` currently checks only the final directory component; also evaluate symlinks in parent folders.
+- [ ] `upyard init` rollback: `cmd/upyard/init.go` records and removes files and directories by path; make sure rollback removes only entries created by the same run if another process creates or replaces a path concurrently.
+- [ ] CSRF: `internal/auth/csrf.go` allows a request with a missing Origin, or an Origin with the opposite scheme for the same host, when the CSRF token is valid; decide whether to require Origin for browser requests and compare against an explicitly configured public origin.
+
 ## Wizard Docker auth store (v0.1.0)
 
 - [x] New wizard-generated hardened Docker setups keep the config directory read-only while the auth store stays writable: `upyard init` accepts an explicit `-data-dir` flag (documented Docker value `/var/lib/upyard`) that writes `auth.json` into the writable data mount, checks that directory with the same private-directory rules as the config directory (real directory, no symlinks, owned by the running user, mode `0700`; created that way when missing), refuses to overwrite an existing store there, and sets `auth.store_file` to the absolute path, while `store.key` and the API key files stay next to `config.json` (relative `store_key_file` still resolves there). Without the flag the output is byte-for-byte the previous layout, so bare-binary/systemd setups are unchanged; no prompt was added and scripted stdin order is untouched. Rollback on failure now also removes directories the run created (only when empty). The server and `docker compose exec` recovery commands can then save web password changes, passkeys, TOTP, recovery codes, per-user time zones and resets. Tests in `cmd/upyard/init_test.go` cover the generated Docker output (store path, files written, 0600 modes, ownership), the unchanged default layout, refusal to overwrite in both directories, data-directory permission/symlink refusal, and rollback on failure. Updated `README.md`, `docs/install.md`, `docs/manual/installation.md`, `docs/manual/init-wizard.md`, `docs/manual/password-reset.md`, `docs/recovery.md`, `CHANGELOG.md` (v0.1.0) and `TODO.md`; the pre-release read-only-layout workaround in the password-reset page is kept in shortened form for setups created by earlier builds.

@@ -19,6 +19,8 @@ Rules that keep restores painless:
 
 ## Compose deployment
 
+For the manual deployment with a `./secrets` directory. If you used the wizard, see [Wizard-generated Docker deployment](#wizard-generated-docker-deployment).
+
 From the deployment directory:
 
 ```bash
@@ -33,6 +35,82 @@ Restore into a **new empty directory** on the target host, with the old deployme
 sudo tar --numeric-owner -xpf /path/to/upyard-backup.tar
 docker compose up -d
 ```
+
+## Wizard-generated Docker deployment
+
+The wizard stores `config/config.json`, `config/store.key` and `config/kuma-N.key` in `./config`, and `auth.json` in `./data/auth.json`. A wizard deployment has no `./secrets` unless you added one yourself. Back up the config and data together so the auth store stays with its original `store.key`.
+
+Run these in Bash from the deployment directory. The archive is written to the **parent directory** and the command refuses to overwrite an existing archive.
+
+**Compose:**
+
+```bash
+(
+set -e
+umask 077
+set -C
+files="config data"
+if [ -d secrets ]; then files="$files secrets"; fi
+if [ -e ../upyard-backup.tar ] || [ -L ../upyard-backup.tar ]; then
+  echo "Backup stopped: ../upyard-backup.tar already exists." >&2
+  exit 1
+fi
+docker compose stop
+sudo tar -cpf - $files compose.yml > ../upyard-backup.tar
+docker compose start
+)
+```
+
+Restore into a **new empty directory**, with the old deployment still stopped:
+
+```bash
+(
+set -e
+if [ -n "$(ls -A)" ]; then
+  echo "Restore stopped: run this in a new empty directory." >&2
+  exit 1
+fi
+sudo tar --numeric-owner -xpf /path/to/upyard-backup.tar
+docker compose up -d
+)
+```
+
+**Standalone Docker:**
+
+```bash
+(
+set -e
+umask 077
+set -C
+files="config data"
+if [ -d secrets ]; then files="$files secrets"; fi
+if [ -e ../upyard-backup.tar ] || [ -L ../upyard-backup.tar ]; then
+  echo "Backup stopped: ../upyard-backup.tar already exists." >&2
+  exit 1
+fi
+docker stop upyard
+sudo tar -cpf - $files > ../upyard-backup.tar
+docker start upyard
+)
+```
+
+To restore the standalone deployment, stop and rename the old container so the restored one can use the name `upyard`, then extract into a **new empty directory**:
+
+```bash
+(
+set -e
+cd /path/to/new-empty-directory
+if [ -n "$(ls -A)" ]; then
+  echo "Restore stopped: run this in a new empty directory." >&2
+  exit 1
+fi
+docker stop upyard
+docker rename upyard upyard-before-restore
+sudo tar --numeric-owner -xpf /path/to/upyard-backup.tar
+)
+```
+
+In that new directory, run the [standalone Docker start command](installation.md#start-upyard-after-the-wizard). Sign in and verify your passkeys and two-factor authentication before removing the old container or the old deployment.
 
 ## Plain binary
 

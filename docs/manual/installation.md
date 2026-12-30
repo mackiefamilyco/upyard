@@ -21,7 +21,7 @@ You need one **Uptime Kuma API key per instance** you want to poll:
 
 ## Option 1 — Docker Compose (recommended)
 
-The fastest configured deployment uses the example Compose file from the repository: [`deploy/compose.example.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.example.yml).
+To use the setup wizard, go directly to [Running the wizard inside the container](#running-the-wizard-inside-the-container), which has its own Compose file. For a manually written configuration, use the example Compose file from the repository: [`deploy/compose.example.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.example.yml).
 
 1. Copy `deploy/compose.example.yml` to `compose.yml` in a new deployment directory, and copy [`config.example.json`](https://github.com/mackiefamilyco/upyard/blob/main/config.example.json) to `config.json` next to it.
 2. Replace `<DIGEST>` with the 64-hex-character signed index digest from the release notes (see [Verify the image](upgrades.md#verify-the-image) to verify the signature).
@@ -43,7 +43,71 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard
 ```
 
-Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted config directory, writes `auth.json` into the writable data mount, and never overwrites existing files. For a scripted run use `-i` instead of `-it` and pipe the answers; see [First-run wizard](init-wizard.md#scripted-in-docker). The auth store stays writable for the running server (forced password change, passkeys, TOTP, per-user time zones) and for the recovery commands, while the config directory mount remains read-only.
+Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted config directory, writes `auth.json` into the writable data mount, and never overwrites existing files. For a scripted run use `-i` instead of `-it` and use the hidden prompts or a private answer file; see [First-run wizard](init-wizard.md#scripted-in-docker). The auth store stays writable for the running server (forced password change, passkeys, TOTP, per-user time zones) and for the recovery commands, while the config directory mount remains read-only.
+
+#### Start Upyard after the wizard
+
+In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
+
+**Docker Compose (recommended).** Run this in Bash. It saves [`deploy/compose.wizard.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.wizard.yml) as `compose.yml`, refusing to overwrite an existing file, and starts Upyard.
+
+```bash
+(
+set -e
+set -C
+cat > compose.yml <<'YAML'
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - type: bind
+        source: ./config
+        target: /etc/upyard
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+YAML
+docker compose up -d
+)
+```
+
+**Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](password-reset.md#reset-a-forgotten-password).
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run -d --name upyard --restart unless-stopped \
+  --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
+  -p 127.0.0.1:8080:8080 \
+  -e UPYARD_CONFIG=/etc/upyard/config.json \
+  --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$PWD/data",target=/var/lib/upyard \
+  "$IMAGE" serve
+```
+
+Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](backup-restore.md).
 
 ### Quick start without a config file
 
@@ -69,7 +133,7 @@ sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 sudo -u upyard /usr/local/bin/upyard serve -config /etc/upyard/config.json
 ```
 
-The wizard asks for the listen address, HTTPS/cookie security, the opt-in update check, each Uptime Kuma instance (URL, API key, optional `link_url`, TLS preferences), and the admin username and password — and writes everything next to the config with mode `0600`. See [First-run wizard](init-wizard.md).
+The wizard asks for the listen address, HTTPS/cookie security, the opt-in update check, each Uptime Kuma instance (URL, API key, optional `link_url`, TLS preferences), and the admin username and password — and writes all files with mode `0600`. By default every file goes next to the config; with `-data-dir`, `auth.json` goes into that data directory instead. See [First-run wizard](init-wizard.md).
 
 If you prefer to write the files yourself, the manual equivalent (including `openssl rand -hex 32` for the store key and `upyard hash-password` for the password hash) is documented step by step in the [install guide](../install.md#manual-setup).
 

@@ -2,6 +2,14 @@
 
 ## v0.1.0 (planned for January 2, 2027)
 
+### Docker wizard documentation
+
+- Added `deploy/compose.wizard.yml`, a Compose file for wizard-generated configurations that mounts only `./config` (read-only) and `./data` (writable), plus a matching hardened `docker run -d --name upyard` command. Every wizard page now explains how to start Upyard and sign in; `deploy/compose.example.yml` remains unchanged for manually written configurations.
+- The scripted wizard examples now read secrets from hidden prompts and use a temporary `0600` answer file that is deleted afterwards.
+- `upyard init -data-dir` now refuses, without changing anything, when an auth store already exists beside the config.
+- Moving a pre-release auth store now tells users to add the data mount first, checks all destination files before changing anything, and starts Upyard only after a successful move.
+- Corrected the descriptions of where the wizard writes files and what happens when its first connection check fails; added backup and restore steps for wizard deployments and refreshed the demo screenshots.
+
 ### Time zones
 
 - Times stay stored and compared in UTC; what is configurable now is display and log stamping. Two optional top-level config settings are validated at startup and accept only `UTC` or valid IANA names (`Europe/Berlin`, `America/Phoenix`, ...): `timezone` sets the instance display zone (default `UTC`), and `log_timezone` sets the zone used for application log timestamps. `"Local"`, abbreviations (`CET`, `EST`), fixed offsets (`+02:00`) and unknown names fail startup with a clear error; existing configs without the fields keep working unchanged (both default to UTC).

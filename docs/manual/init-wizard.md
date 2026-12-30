@@ -1,6 +1,6 @@
 # First-run wizard
 
-`upyard init` is the fastest first run. It interactively writes a validated configuration plus all private sibling files, refuses to overwrite anything, and finishes by running `upyard check` against every configured instance.
+`upyard init` is the fastest first run. It interactively writes a validated configuration plus all private key files next to it, and the auth store (next to the config, or in `-data-dir` when given), refuses to overwrite anything, and finishes by running `upyard check` against every configured instance.
 
 ```bash
 sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
@@ -27,7 +27,71 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard
 ```
 
-Replace `<DIGEST>` with the digest from the release notes. Keep `-it`: the hidden API-key and password prompts need a terminal (`-t`). Answer `0.0.0.0:8080` for the listen address so the published port works. The files land in `./config` and `./data` on the host; mount `config` read-only at `/etc/upyard` and `data` read-write at `/var/lib/upyard` for `serve` (see [Installation](installation.md#running-the-wizard-inside-the-container)). Because the auth store already lives on the writable `./data` mount, the running server and the `docker compose exec` recovery commands can save password changes, passkeys, TOTP, recovery codes and per-user time zones with no further changes.
+Replace `<DIGEST>` with the digest from the release notes. Keep `-it`: the hidden API-key and password prompts need a terminal (`-t`). Answer `0.0.0.0:8080` for the listen address so the published port works. The files land in `./config` and `./data` on the host; mount `config` read-only at `/etc/upyard` and `data` read-write at `/var/lib/upyard` for `serve` (see [Start Upyard after the wizard](installation.md#start-upyard-after-the-wizard)). Because the auth store already lives on the writable `./data` mount, the running server and the `docker compose exec` recovery commands can save password changes, passkeys, TOTP, recovery codes and per-user time zones with no further changes.
+
+### Start Upyard after the wizard
+
+In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
+
+**Docker Compose (recommended).** Run this in Bash. It saves [`deploy/compose.wizard.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.wizard.yml) as `compose.yml`, refusing to overwrite an existing file, and starts Upyard.
+
+```bash
+(
+set -e
+set -C
+cat > compose.yml <<'YAML'
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - type: bind
+        source: ./config
+        target: /etc/upyard
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+YAML
+docker compose up -d
+)
+```
+
+**Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](password-reset.md#reset-a-forgotten-password).
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run -d --name upyard --restart unless-stopped \
+  --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
+  -p 127.0.0.1:8080:8080 \
+  -e UPYARD_CONFIG=/etc/upyard/config.json \
+  --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$PWD/data",target=/var/lib/upyard \
+  "$IMAGE" serve
+```
+
+Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](backup-restore.md).
 
 ## What it asks
 
@@ -60,33 +124,47 @@ All files are written with mode `0600`. `config.json`, `store.key` and the `kuma
 Safety properties:
 
 - **Private data directories** — before writing anything, the directory holding the config and (with `-data-dir`) the data directory must each be a real directory owned by the running user with mode `0700` (a missing one is created that way). A symlink — even a dangling one, even addressed with a trailing slash — a directory owned by another user, or a looser mode such as `0755`/`0777` stops the setup with the exact `chmod 0700` / `chown` / `mkdir` fix. The wizard never modifies, re-permissions, or deletes an existing directory or its contents.
-- **Never overwrites** — an existing config, auth store (in either directory), store key, or key file stops the setup before anything changes.
+- **Never overwrites** — an existing config, auth store (in either directory), store key, or key file stops the setup before anything changes. With a separate `-data-dir`, an existing `auth.json` beside the config also stops the setup without changing anything on disk.
 - **Validated like startup** — the generated config is checked with the exact loader `upyard serve` uses (permissions, TLS settings, key references, seeded store).
-- **Rolls back on failure** — if validation or the closing connection check cannot finish, every file the wizard created is removed again, along with any directory this run created (only when empty).
-- **Ends with a real check** — the wizard runs `upyard check` and reports per-instance diagnostics; a saved config with failing instances still needs its URL, key, or TLS settings fixed.
+- **Rolls back on failure** — if the input is rejected or validation fails before the configuration is saved, every file the wizard created is removed again, along with any directory this run created (only when empty).
+- **Ends with a real check** — the wizard runs `upyard check` and reports per-instance diagnostics. If this first connection check fails, the saved configuration and all files the wizard created are **kept**, and the wizard exits with a nonzero status. Fix the URL, key or TLS settings, then run `upyard check` again; do not rerun `upyard init` over the saved files.
 
 ## Scripted (non-interactive) setup
 
-When stdin is not a terminal, the wizard reads each answer as one line in prompt order — secrets included, never echoed, never taken from argv:
+When stdin is not a terminal, the wizard reads each answer as one line in prompt order — secrets included, never echoed, never taken from argv.
+
+Edit the non-secret answers (such as the Uptime Kuma URL) before running these commands in **Bash**. Do **not** type secrets into the commands themselves: interactive shells can save that text in shell history. The blocks below read the API key and password from hidden terminal prompts, write them to a temporary file with mode `0600`, and delete that file when the block ends, whether setup succeeds or fails. A forced kill or power loss can prevent cleanup; if that happens, delete the leftover temporary file.
+
+For fully unattended automation, have your secret manager or automation system create a `0600` file containing the same answers in the same order, redirect that file into the wizard, and delete it afterwards.
 
 ```bash
-sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json <<'EOF'
-0.0.0.0:8080
-yes
-no
-Demo
-https://kuma.example.com
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  answers=$(mktemp)
+  trap 'rm -f -- "$answers"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  chmod 0600 "$answers"
 
-kuma-api-key-from-your-secret-manager
+  IFS= read -rs -p 'Uptime Kuma API key: ' api_key </dev/tty; echo >&2
+  IFS= read -rs -p 'Admin password: ' admin_password </dev/tty; echo >&2
+  IFS= read -rs -p 'Confirm admin password: ' admin_confirm </dev/tty; echo >&2
+  [ -n "$api_key" ] && [ -n "$admin_password" ] || { echo 'API key and password must not be empty.' >&2; exit 1; }
+  [ "$admin_password" = "$admin_confirm" ] || { echo 'Passwords do not match.' >&2; exit 1; }
 
+  {
+    printf '%s\n' '0.0.0.0:8080' 'yes' 'no' 'Demo' 'https://kuma.example.com'
+    # Empty API key storage answer selects file storage.
+    printf '%s\n' '' "$api_key"
+    # Empty link_url, CA file and certificate pin; do not skip TLS verification.
+    printf '%s\n' '' '' '' 'no'
+    printf '%s\n' 'no' 'admin' "$admin_password" "$admin_confirm"
+  } > "$answers"
 
-
-no
-no
-admin
-admin-password-from-your-secret-manager
-admin-password-from-your-secret-manager
-EOF
+  sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json < "$answers"
+)
 ```
 
 The blank line is the default `file` key mode; the three blank answers after the key are the empty `link_url`, empty CA file, and skipped pin. A rejected answer aborts the run (after printing the validation error), so scripted input stays deterministic — keep answers in exact prompt order.
@@ -98,26 +176,44 @@ Use `-i` without `-t`: stdin must stay open for the piped answers, and with no t
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
-docker run --rm -i --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
-  -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
-  "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard <<'EOF'
-0.0.0.0:8080
-yes
-no
-Demo
-https://kuma.example.com
-
-kuma-api-key-from-your-secret-manager
-
-
-
-no
-no
-admin
-admin-password-from-your-secret-manager
-admin-password-from-your-secret-manager
-EOF
 ```
+
+Then enter the secrets at the hidden prompts:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  answers=$(mktemp)
+  trap 'rm -f -- "$answers"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  chmod 0600 "$answers"
+
+  IFS= read -rs -p 'Uptime Kuma API key: ' api_key </dev/tty; echo >&2
+  IFS= read -rs -p 'Admin password: ' admin_password </dev/tty; echo >&2
+  IFS= read -rs -p 'Confirm admin password: ' admin_confirm </dev/tty; echo >&2
+  [ -n "$api_key" ] && [ -n "$admin_password" ] || { echo 'API key and password must not be empty.' >&2; exit 1; }
+  [ "$admin_password" = "$admin_confirm" ] || { echo 'Passwords do not match.' >&2; exit 1; }
+
+  {
+    printf '%s\n' '0.0.0.0:8080' 'yes' 'no' 'Demo' 'https://kuma.example.com'
+    # Empty API key storage answer selects file storage.
+    printf '%s\n' '' "$api_key"
+    # Empty link_url, CA file and certificate pin; do not skip TLS verification.
+    printf '%s\n' '' '' '' 'no'
+    printf '%s\n' 'no' 'admin' "$admin_password" "$admin_confirm"
+  } > "$answers"
+
+  docker run --rm -i --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+    -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
+    "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard < "$answers"
+)
+```
+
+After the scripted Docker run, continue with [Start Upyard after the wizard](installation.md#start-upyard-after-the-wizard).
 
 The answers and their order are identical to the plain-binary example above (`-data-dir` is a command-line flag, not a prompt, so scripted stdin order is unchanged). For scripted recovery in a running container, use `docker exec -i` (without `-t`) or `docker compose exec -T` and redirect the new password from a private file, for example `docker exec -i upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json < /path/to/new-password.tmp`; for one-off recovery containers whose config uses `api_key_env`, forward each variable with `-e NAME` (see [Password reset](password-reset.md#container-mount-requirements)). This container needs network access to reach Uptime Kuma for the closing check, so do not add `--network none` to it (only the directory-prep command uses it).
 

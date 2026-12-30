@@ -1,0 +1,36 @@
+# For configurations created by upyard init -data-dir /var/lib/upyard.
+# Save as compose.yml in the deployment directory beside config/ and data/,
+# replace <DIGEST>, and run docker compose up -d.
+
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - type: bind
+        source: ./config
+        target: /etc/upyard
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

@@ -1,64 +1,45 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-horizontal-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/brand/lockup-horizontal.svg">
-    <img alt="Upyard by SteadyHarden" src="assets/brand/lockup-horizontal.svg" width="480">
-  </picture>
-</p>
-
-<p align="center"><strong>A central dashboard for Uptime Kuma</strong></p>
-
-<p align="center">Free, open-source, self-hosted and read-only.</p>
-
-Upyard sends no telemetry; it stores your data only on your server, and returns it only to your browsers and any MCP clients you connect.
-
-Project homepage: <https://steadyharden.com/upyard/>
-
-Upyard combines multiple [Uptime Kuma](https://github.com/louislam/uptime-kuma) instances into one **read-only** dashboard and optional read-only MCP server by polling each instance's Prometheus `/metrics` endpoint with an API key.
-
-## Features
-
-- **Guided first run**: `upyard init` interactively writes a validated configuration plus a private auth store, store key, and per-instance API key files (mode `0600`), refuses to overwrite anything existing, and finishes by running `upyard check`. Answers can also be piped on stdin for scripted setups.
-- **Upgrade awareness with no telemetry**: a "Check for updates" link sits next to the footer version and on About. Opt in with `update_check: true` (off by default) to check the public GitHub releases API at most once per 24 hours; signed-in admins see a dismissible banner when a newer stable release exists. After an upgrade, each user sees a dismissible "What's new" panel compiled from the embedded changelog, with the dismissal stored per user in the auth store and the notes kept reachable from About.
-- **Down only** and instance filters, global tab count and optional desktop notifications.
-- Per-instance connection diagnostics and last check age. Run `upyard check -config config.json` to check all instances once.
-
-- **Single self-contained binary**: Embedded `html/template` pages, CSS, vanilla JS, and brand icons (`go:embed`). Zero external CDNs, fonts, scripts, analytics, or telemetry.
-- **Down-first multi-instance dashboard**: Summary counts (`down`, `pending`, `unknown`, `maintenance`, `up`, plus reachable/unreachable instances), down-first monitor ordering, per-instance filter (`?instance=<name>`), and last check ages.
-- **Fail-safe status reporting**: Unreachable or stale (`> 3 * poll_interval`) instances are shown as `unreachable` and all of their monitors as `unknown` with stale response times and certificate expiry suppressed (`—`), never `up`.
-- **Responsive & accessible UI**: Mobile-first layout (cards below `68rem`, table at `68rem` and wider), large labeled controls, visible `:focus-visible` outlines, pre-paint light/dark theme initialization following `prefers-color-scheme` with an accessible toggle, and text status badges.
-- **Time zones without ambiguity**: Times are stored and compared in UTC. An optional `timezone` sets the instance display zone and `log_timezone` the application log zone (default UTC: RFC 3339 with a trailing `Z`), each accepting only `UTC` or a valid IANA name — rejected at startup otherwise. Every dashboard, wall-mode, and account timestamp renders in the effective zone (signed-in user's personal override from `auth.store_file` when set on `/account`, otherwise the instance `timezone`; auth modes without a per-user auth store such as `trusted_proxy` and `none` use the instance zone) with a zone label, DST-aware per-instant offset, and the exact UTC instant on hover (`datetime`/`title`). JSON APIs, MCP, and the append-only audit log always stay in UTC.
-- **Read-only MCP server**: Built into the same binary (`upyard mcp` over stdio by default, plus optional bearer-authenticated `/mcp` over HTTP with Host/Origin allowlists, failed-auth throttling, and fail-closed TLS on non-loopback dedicated listeners).
-- **Fail-closed authentication**: Binds `127.0.0.1:8080` by default and refuses to start on any non-loopback address unless `password` or `trusted_proxy` authentication is configured.
-- **Hardened by default**: Strict CSP (`default-src 'none'`, no inline scripts or styles), `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` on the web UI (`no-referrer` on the MCP endpoint), `X-Frame-Options: DENY`, `Cache-Control: no-store` on dynamic HTML/JSON/API/auth/MCP routes (`public, max-age=3600` on static assets), URL/secret redaction, and minimal distroless non-root container image.
-
-## Screenshots
-
-Captured against demo instances (`*.example.com`, `*.example.org`, `*.example.net`).
-
-**Dashboard — desktop**
-
-<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png">
-  <img alt="Upyard dashboard, desktop: an optional desktop-notifications toggle, summary counts (3 down, 1 pending, 0 unknown, 1 maintenance, 10 up, 4 of 4 instances reachable), a certificates-expiring-soon panel, four demo instance cards with OK badges and last-checked ages paired with the absolute UTC time (the Edge card flagged TLS not verified), display-option buttons for the compact layout and collapsible per-instance monitor groups, and a down-first monitor table with heartbeat bars, status, type, response time, certificate expiry, target URLs and tags. Linked instance and monitor names open Uptime Kuma in a new tab." src="docs/screenshots/dashboard-light.png">
+  <img alt="Upyard dashboard, desktop: an optional desktop-notifications toggle, summary counts (1 down, 0 pending, 0 unknown, 1 maintenance, 14 up, 4 of 4 instances reachable), a certificate-expiring-soon panel for Office Portal, four demo instance cards with OK badges and last-checked ages paired with the absolute UTC time, display-option buttons for the compact layout and collapsible per-instance monitor groups, and a down-first monitor table with heartbeat bars, status, type, response time, certificate expiry, target URLs and tags. Linked instance and monitor names open Uptime Kuma in a new tab." src="docs/screenshots/dashboard-light.png">
 </picture>
 
 **Certificate warnings — desktop**
 
 <img alt="Certificate expiry panel on the Upyard dashboard, light theme: a 'Certificates expiring within 14 days or overdue' strip listing the demo monitors Office Portal (0 d), Office Mail (5 d) and Home NAS (9 d)." src="docs/screenshots/certificates-light.png">
 
-**Wall view — desktop (dark)**
+**Wall view — desktop**
 
-<img alt="Upyard wall view at /?view=wall, dark theme: summary counts, instance health cards and large per-monitor status cards with heartbeat bars for the demo instances, each tile keeping its status badge on a separate line below the monitor name, without navigation, filters or footer, for kiosk or always-on displays." src="docs/screenshots/wall-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wall-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/wall-light.png">
+  <img alt="Upyard wall view at /?view=wall: summary counts, instance health cards and large per-monitor status cards with heartbeat bars for the demo instances, each tile keeping its status badge on a separate line below the monitor name, without navigation, filters or footer, for kiosk or always-on displays." src="docs/screenshots/wall-light.png">
+</picture>
 
-**Dashboard — mobile (375 px)**
+**Dashboard — mobile**
 
-<img alt="Upyard dashboard on a 375 px mobile viewport, light theme: a desktop-notifications toggle, stacked summary cards, a certificates-expiring-soon panel, demo instance cards with OK badges and last-checked ages paired with the absolute UTC time, display-option buttons, and per-monitor cards with status badges, heartbeat bars, response times, certificate expiry and targets." src="docs/screenshots/dashboard-mobile.png" width="375">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone-light.png">
+  <img alt="Upyard dashboard on a mobile viewport: a desktop-notifications toggle, stacked summary cards, a certificate-expiring-soon panel, four demo instance cards with OK badges, display options, and per-monitor cards with status badges, heartbeat bars, response times, certificate expiry and targets." src="docs/screenshots/phone-light.png" width="375">
+</picture>
 
 **Down only filter — desktop**
 
-<img alt="Upyard dashboard with the Down only filter active, light theme: the notifications toggle, summary counts and instance health stay visible while the monitor table lists only the three down monitors." src="docs/screenshots/dashboard-down-light.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/down-only-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/down-only-light.png">
+  <img alt="Upyard dashboard with the Down only filter active: the notifications toggle, summary counts and instance health stay visible while the monitor table lists only the one down monitor, Public API." src="docs/screenshots/down-only-light.png">
+</picture>
+
+**Unreachable instance — desktop**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instance-unreachable-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/instance-unreachable-light.png">
+  <img alt="Upyard dashboard with the demo Edge instance unreachable: a network connection error on its instance card, three instances reachable, and the four Edge monitors marked unknown." src="docs/screenshots/instance-unreachable-light.png">
+</picture>
 
 ## Quick Start
 
@@ -66,36 +47,45 @@ Captured against demo instances (`*.example.com`, `*.example.org`, `*.example.ne
 
 ### Option 1: Plain Binary
 
-Follow the [binary installation guide](docs/install.md#option-1-build-and-run-the-binary) for the service user, local files and loopback listener. The fastest path is the interactive wizard (it also works inside the container image — see Option 2): it asks for each Uptime Kuma instance (URL, API key with hidden input, optional `link_url`, and TLS preferences in the order `ca_file`, `tls_fingerprint_sha256`, last-resort `tls_skip_verify`), then the admin username and password (stored only as an Argon2id hash), writes every file next to the config with mode `0600`, refuses to overwrite an existing config, auth store or store key, validates the result with the same loader `serve` uses, and ends with a connection check. Before writing anything it also verifies the data directory: it must be a real directory (no symlinks) owned by the running user with mode `0700` — a missing directory is created that way, and an unsafe existing one stops the setup with instructions to fix it (nothing is modified or deleted). Run it as the service user so file ownership stays private, and point `-config` at a dedicated private directory — without `-config` (or `UPYARD_CONFIG`) the wizard targets `./config.json` in the current directory, and its safety checks then judge that directory; `-config ./upyard-data/config.json` gives the wizard its own directory, created `0700` when missing:
+Follow the [binary installation guide](docs/install.md#option-1-build-and-run-the-binary) for the service user, local files and loopback listener. The fastest path is the interactive wizard (it also works inside the container image — see Option 2): it asks for each Uptime Kuma instance (URL, API key with hidden input, optional `link_url`, and TLS preferences in the order `ca_file`, `tls_fingerprint_sha256`, last-resort `tls_skip_verify`), then the admin username and password (stored only as an Argon2id hash), writes every file with mode `0600` (by default all files go next to the config; with `-data-dir`, `auth.json` goes into that data directory instead), refuses to overwrite an existing config, auth store or store key, validates the result with the same loader `serve` uses, and ends with a connection check. Before writing anything it also verifies the data directory: it must be a real directory (no symlinks) owned by the running user with mode `0700` — a missing directory is created that way, and an unsafe existing one stops the setup with instructions to fix it (nothing is modified or deleted). Run it as the service user so file ownership stays private, and point `-config` at a dedicated private directory — without `-config` (or `UPYARD_CONFIG`) the wizard targets `./config.json` in the current directory, and its safety checks then judge that directory; `-config ./upyard-data/config.json` gives the wizard its own directory, created `0700` when missing:
 
 ```bash
 sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 ```
 
-For scripted (non-interactive) setup, pipe the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed:
+For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends:
 
 ```bash
-# Feed answers through sudo's stdin; the wizard never reads secrets from argv.
-sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json <<'EOF'
-0.0.0.0:8080
-yes
-no
-Demo
-https://kuma.example.com
+(
+  set +x
+  set -euo pipefail
+  umask 077
+  answers=$(mktemp)
+  trap 'rm -f -- "$answers"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  chmod 0600 "$answers"
 
-kuma-api-key-from-your-secret-manager
+  IFS= read -rs -p 'Uptime Kuma API key: ' api_key </dev/tty; echo >&2
+  IFS= read -rs -p 'Admin password: ' admin_password </dev/tty; echo >&2
+  IFS= read -rs -p 'Confirm admin password: ' admin_confirm </dev/tty; echo >&2
+  [ -n "$api_key" ] && [ -n "$admin_password" ] || { echo 'API key and password must not be empty.' >&2; exit 1; }
+  [ "$admin_password" = "$admin_confirm" ] || { echo 'Passwords do not match.' >&2; exit 1; }
 
+  {
+    printf '%s\n' '0.0.0.0:8080' 'yes' 'no' 'Demo' 'https://kuma.example.com'
+    # Empty API key storage answer selects file storage.
+    printf '%s\n' '' "$api_key"
+    # Empty link_url, CA file and certificate pin; do not skip TLS verification.
+    printf '%s\n' '' '' '' 'no'
+    printf '%s\n' 'no' 'admin' "$admin_password" "$admin_confirm"
+  } > "$answers"
 
-
-no
-no
-admin
-admin-password-from-your-secret-manager
-admin-password-from-your-secret-manager
-EOF
+  sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json < "$answers"
+)
 ```
 
-The wizard stops without changing anything when a file already exists or an answer is invalid, and it removes every file it created when validation or the connection check setup fails.
+The wizard stops without changing anything when a file already exists or an answer is invalid, and it removes every file it created when the input or validation fails before the configuration is saved. If the first connection check fails after saving, the saved configuration is kept and the wizard exits with a nonzero status.
 
 ### Option 2: Docker / Docker Compose
 
@@ -145,20 +135,73 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard
 ```
 
-For a scripted run use `-i` without `-t` and pipe the answers (see [Scripted in Docker](docs/manual/init-wizard.md#scripted-in-docker)). Recovery commands (`admin reset-password`, `remove-passkeys`, `disable-2fa`) for Docker, Compose and quick-start volumes, including `--quick-start` for all three, are in [Password reset](docs/manual/password-reset.md). With `-data-dir /var/lib/upyard` the wizard puts `auth.json` on the writable `./data` mount and points `auth.store_file` at that absolute path, so in-place recovery, password changes and passkey/TOTP enrollment all save while the config directory stays read-only.
+For a scripted run use `-i` without `-t` and use the hidden prompts or a private answer file (see [Scripted in Docker](docs/manual/init-wizard.md#scripted-in-docker)). Recovery commands (`admin reset-password`, `remove-passkeys`, `disable-2fa`) for Docker, Compose and quick-start volumes, including `--quick-start` for all three, are in [Password reset](docs/manual/password-reset.md). With `-data-dir /var/lib/upyard` the wizard puts `auth.json` on the writable `./data` mount and points `auth.store_file` at that absolute path, so in-place recovery, password changes and passkey/TOTP enrollment all save while the config directory stays read-only.
 
-Then mount the config directory read-only at `/etc/upyard` for `serve` and keep the data mount writable at `/var/lib/upyard` (the generated config references `store.key` and the API key files relatively, next to itself, and the auth store by its absolute `-data-dir` path):
+The generated config references `store.key` and the API key files relatively, next to itself, and the auth store by its absolute `-data-dir` path.
 
-```yaml
+#### Start Upyard after the wizard
+
+In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
+
+**Docker Compose (recommended).** Run this in Bash. It saves [`deploy/compose.wizard.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.wizard.yml) as `compose.yml`, refusing to overwrite an existing file, and starts Upyard.
+
+```bash
+(
+set -e
+set -C
+cat > compose.yml <<'YAML'
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
     environment:
       # Upyard stores, compares and logs times in UTC; the container defaults
       # to UTC. Set TZ only to change the container clock, not log timestamps.
       # TZ: Europe/Berlin
       UPYARD_CONFIG: /etc/upyard/config.json
     volumes:
-      - ./config:/etc/upyard:ro
-      - ./data:/var/lib/upyard
+      - type: bind
+        source: ./config
+        target: /etc/upyard
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+YAML
+docker compose up -d
+)
 ```
+
+**Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](docs/manual/password-reset.md#reset-a-forgotten-password).
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run -d --name upyard --restart unless-stopped \
+  --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
+  -p 127.0.0.1:8080:8080 \
+  -e UPYARD_CONFIG=/etc/upyard/config.json \
+  --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$PWD/data",target=/var/lib/upyard \
+  "$IMAGE" serve
+```
+
+Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](docs/manual/backup-restore.md).
 
 For a standalone password hash, pipe one password line from a secret manager into this command and redirect the result to a private file.
 
@@ -173,6 +216,8 @@ Heartbeat bars show up to 60 samples, oldest first. Tall bars mean up and shorte
 **Down only** keeps instance health and totals visible. Bookmark `/?status=down&instance=Demo`. Desktop alerts show the monitor name and its new status. Notifications are off by default and work only while the dashboard tab is open. Use HTTPS or localhost. The browser saves your choice locally. All instances contribute to the tab count and alerts even when filtered. Monitor changes while an instance is stale or unreachable do not trigger desktop notifications. The first fresh poll establishes a new baseline. Browser polling can be suspended or miss short outages. Configure **Uptime Kuma’s own notifications for real alerting**.
 
 #### Configured deployment
+
+This section is for a manually prepared deployment and mounts `./secrets`. If you used the wizard, follow [Start Upyard after the wizard](#start-upyard-after-the-wizard) instead.
 
 Save this as `compose.yml` in a new directory. Replace `<DIGEST>` with the signed index digest as above.
 
@@ -225,7 +270,7 @@ Upyard authenticates to each Uptime Kuma instance's `/metrics` endpoint using HT
 
 **Upgrade notes** — If you omit `link_url`, logged-in users can see the configured Uptime Kuma base URL (`url`) through the new instance links. Use regular files owned by the running user for config and secrets. Set `chmod 0600 config.json` and have an administrator set container file ownership to `65532:65532`. Secure cookies now use the `__Host-` prefix. HTTPS users may need to sign in again. MCP HTTP requires at least 32 bytes for its bearer token. The dashboard flags instances configured with `allow_http: true` as **Insecure HTTP**, even when unreachable.
 
-Pass the configuration path with `-config /path/to/config.json` or `UPYARD_CONFIG`. See [config.example.json](config.example.json) for a starting template and [docs/configuration.md](docs/configuration.md) for the complete reference.
+Pass the configuration path with `-config /path/to/config.json` or `UPYARD_CONFIG`. See [config.example.json](config.example.json) for a starting template for the two-instance [deploy/compose.example.yml](deploy/compose.example.yml) setup described in the [installation manual](docs/manual/installation.md#option-1-docker-compose-recommended). The manual script for the [README configured deployment](#configured-deployment) generates its own configuration and creates differently named files in `./secrets` (`password.hash`, `store.key` and `kuma.key`); if you use `config.example.json` there, change its paths to match those files or create and reference the files it names. See also [docs/configuration.md](docs/configuration.md) for the complete reference.
 
 Key settings:
 - `listen_addr`: Default `127.0.0.1:8080` (`UPYARD_LISTEN_ADDR`). Non-loopback requires auth.

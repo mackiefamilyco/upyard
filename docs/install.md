@@ -21,7 +21,7 @@ Use a fresh Linux host with Git, Go 1.27.5+, Bash and OpenSSL. This creates a de
 
 ### Guided setup with `upyard init`
 
-The interactive wizard is the fastest first run: it asks for each Uptime Kuma instance (name, URL, API key with hidden input stored in a new mode-`0600` file or an existing environment variable, optional `link_url`, and TLS preferences in the order `ca_file`, `tls_fingerprint_sha256` pin, last-resort `tls_skip_verify` with an explicit warning), then the listen address, cookie security, the opt-in `update_check`, and the admin username/password (stored only as an Argon2id hash). It writes the config plus `store.key` and `kuma-N.key` next to the config — all mode `0600` — puts `auth.json` there too unless `-data-dir` names a separate writable directory (the Docker wizard uses `-data-dir /var/lib/upyard`), and **refuses to run** if the config, auth store, or store key already exists. Before writing anything, it also checks the data directory: an existing one must be a real directory (symlinks are refused, even dangling ones or via a trailing slash) owned by the running user with mode `0700`, and a missing one is created with mode `0700`; an unsafe directory stops the setup with the exact `chmod`/`chown`/`mkdir` fix and is never modified. The generated config is validated with the same loader `upyard serve` uses, and anything the wizard created is removed again when validation or the first connection check cannot finish. The wizard ends by running `upyard check`.
+The interactive wizard is the fastest first run: it asks for each Uptime Kuma instance (name, URL, API key with hidden input stored in a new mode-`0600` file or an existing environment variable, optional `link_url`, and TLS preferences in the order `ca_file`, `tls_fingerprint_sha256` pin, last-resort `tls_skip_verify` with an explicit warning), then the listen address, cookie security, the opt-in `update_check`, and the admin username/password (stored only as an Argon2id hash). It writes the config plus `store.key` and `kuma-N.key` next to the config — all mode `0600` — puts `auth.json` there too unless `-data-dir` names a separate writable directory (the Docker wizard uses `-data-dir /var/lib/upyard`), and **refuses to run** if the config, auth store, or store key already exists. Before writing anything, it also checks the data directory: an existing one must be a real directory (symlinks are refused, even dangling ones or via a trailing slash) owned by the running user with mode `0700`, and a missing one is created with mode `0700`; an unsafe directory stops the setup with the exact `chmod`/`chown`/`mkdir` fix and is never modified. The generated config is validated with the same loader `upyard serve` uses, and anything the wizard created is removed again when the input or the validation fails before the configuration is saved. The wizard ends by running `upyard check`. If that first connection check fails, the saved configuration is kept and the wizard exits with a nonzero status: fix the URL, key or TLS settings and run `upyard check` again.
 
 ```bash
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin upyard
@@ -30,7 +30,7 @@ sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 sudo -u upyard /usr/local/bin/upyard serve -config /etc/upyard/config.json
 ```
 
-The wizard also reads its answers from stdin in prompt order when stdin is not a terminal, so scripted setups can pipe every answer — secrets included — without putting them on argv. See the [README quick start](https://github.com/mackiefamilyco/upyard/blob/main/README.md#option-1-plain-binary) for a complete example. Run it with `-config` pointing at a dedicated private directory — without `-config` (or `UPYARD_CONFIG`) the wizard targets `./config.json` in the current directory, and its safety checks then judge that directory (a `0755` project checkout, say) instead of a private one; `-config ./upyard-data/config.json` gives it its own directory, created with mode `0700` when missing. To keep the audit log across restarts, add `"audit": {"file": "/var/lib/upyard/audit.log"}` (on a `0700` directory owned by the service user) to the generated config before starting `serve`.
+The wizard also reads its answers from stdin in prompt order when stdin is not a terminal, so scripted setups can send every answer — secrets included — on stdin without putting them on argv. Use hidden prompts or a private `0600` file for secrets; never type them into a command that the shell can save in its history. See the [README quick start](https://github.com/mackiefamilyco/upyard/blob/main/README.md#option-1-plain-binary) for a complete example. Run it with `-config` pointing at a dedicated private directory — without `-config` (or `UPYARD_CONFIG`) the wizard targets `./config.json` in the current directory, and its safety checks then judge that directory (a `0755` project checkout, say) instead of a private one; `-config ./upyard-data/config.json` gives it its own directory, created with mode `0700` when missing. To keep the audit log across restarts, add `"audit": {"file": "/var/lib/upyard/audit.log"}` (on a `0700` directory owned by the service user) to the generated config before starting `serve`.
 
 ### Manual setup
 
@@ -144,7 +144,75 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard
 ```
 
-Keep `-it` on that command for interactive use: the wizard reads the Uptime Kuma API key and the admin password as hidden input, which needs a terminal (`-t`). For scripted runs use `-i` without `-t` and pipe the answers on stdin; see [Scripted in Docker](manual/init-wizard.md#scripted-in-docker) for a complete example.
+Keep `-it` on that command for interactive use: the wizard reads the Uptime Kuma API key and the admin password as hidden input, which needs a terminal (`-t`). For scripted runs use `-i` without `-t` and supply the answers through the hidden prompts or a private answer file; see [Scripted in Docker](manual/init-wizard.md#scripted-in-docker) for a complete example.
+
+#### Start Upyard after the wizard
+
+In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
+
+**Docker Compose (recommended).** Run this in Bash. It saves [`deploy/compose.wizard.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.wizard.yml) as `compose.yml`, refusing to overwrite an existing file, and starts Upyard.
+
+```bash
+(
+set -e
+set -C
+cat > compose.yml <<'YAML'
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - type: bind
+        source: ./config
+        target: /etc/upyard
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+YAML
+docker compose up -d
+)
+```
+
+**Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](manual/password-reset.md#reset-a-forgotten-password).
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run -d --name upyard --restart unless-stopped \
+  --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
+  -p 127.0.0.1:8080:8080 \
+  -e UPYARD_CONFIG=/etc/upyard/config.json \
+  --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$PWD/data",target=/var/lib/upyard \
+  "$IMAGE" serve
+```
+
+Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](manual/backup-restore.md).
+
+#### Manual Docker setup
+
+**If you used the wizard, stop here: Upyard is already running. Skip the manual setup script and the Compose file below.** Use this section only to create the configuration manually.
 
 This concise subset of `deploy/compose.example.yml` mounts directories for first-time setup. Save it as `compose.yml` in a new deployment directory and run the commands there. **Replace `<DIGEST>`** with the 64 hexadecimal characters of the signed index digest from the v0.1.0 release notes or [build from source](#build-from-source).
 
@@ -327,7 +395,7 @@ Use `"url": "http://kuma:3001", "allow_http": true`. **Insecure HTTP** warns tha
 
 ### Backup and restore
 
-Stop writes first. Keep archives encrypted and offline. For the directory-based Compose example run these commands in the deployment directory.
+Stop writes first. Keep archives encrypted and offline. If you created the configuration with the Docker wizard, use the [wizard-generated Docker backup and restore steps](manual/backup-restore.md#wizard-generated-docker-deployment). For the manual directory-based Compose example run these commands in the deployment directory.
 
 ```bash
 docker compose stop

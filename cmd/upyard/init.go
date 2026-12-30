@@ -142,6 +142,24 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		removeCreatedDirs(createdDirs)
 	}()
 
+	// A separate data directory must not silently bypass an existing auth
+	// store beside the config. Check before creating any directory.
+	legacyStore := filepath.Join(dir, "auth.json")
+	checkLegacyStore := func(strict bool) error {
+		if dataDir == "" || legacyStore == filepath.Join(dataDir, "auth.json") {
+			return nil
+		}
+		if _, err := os.Lstat(legacyStore); err == nil {
+			return fmt.Errorf("existing auth store %s found beside the config; nothing was changed. Restore the original configuration to keep using that auth store, or move the auth store to the data directory and keep its original store.key", legacyStore)
+		} else if strict && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := checkLegacyStore(false); err != nil {
+		return err
+	}
+
 	ensureDir := func(target string) error {
 		// Record before creating: MkdirAll can fail partway, and a created
 		// directory can then fail the mode check (for example under a
@@ -161,6 +179,9 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		storePath = filepath.Join(dataDir, "auth.json")
+	}
+	if err := checkLegacyStore(true); err != nil {
+		return err
 	}
 	for _, p := range []string{path, storePath, filepath.Join(dir, "store.key")} {
 		if _, err := os.Lstat(p); err == nil {

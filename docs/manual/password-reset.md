@@ -131,42 +131,139 @@ New wizard-generated Docker setups need no changes: with `-data-dir /var/lib/upy
 
 ### Pre-release wizard layouts (auth store inside the read-only config mount)
 
-Setup directories created by pre-release builds predate `-data-dir`: their `config.json` holds `"store_file": "auth.json"` with the store inside the read-only `./config` mount, which breaks recovery commands and every server-side store write. Fix it once by moving the store to the writable `./data` mount; keep `config.json`, `store.key` and the API-key files read-only. Run the commands from the Compose project directory (where `compose.yml`, `config/` and `data/` live) as a user who can run Docker.
+Setup directories created by pre-release builds predate `-data-dir`: their `config.json` holds `"store_file": "auth.json"` with the store inside the read-only `./config` mount, which breaks recovery commands and every server-side store write. Fix it once by moving the store to the writable `./data` mount; keep `config.json`, `store.key` and the API-key files read-only. Run the commands from the Compose project directory (where `compose.yml` and `config/` live) as a user who can run Docker.
 
-The helper container is the same pinned Alpine used for [directory preparation](../install.md#configured-deployment). It backs up `config.json`, keeps the old store as `config/auth.json.pre-move`, and refuses to run a second time (the check for the old `store_file` value fails once the move is done), so nothing is overwritten.
+1. Stop Upyard:
 
 ```bash
 docker compose stop upyard
+```
+
+2. If your Compose file is older and does not mount the data directory, edit `compose.yml` and add this entry to the existing `services.upyard.volumes` list, keeping the read-only `./config` mount:
+
+```yaml
+services:
+  upyard:
+    volumes:
+      - ./data:/var/lib/upyard
+```
+
+   If that file already has a writable mount of `./data` at `/var/lib/upyard`, leave it as it is. If a different mount uses `/var/lib/upyard`, stop and resolve the conflict. **Do not start Upyard yet.**
+
+3. Run the migration in Bash:
+
+```bash
+(
+set -eu
+docker compose stop upyard
+resolved=$(docker compose config)
+printf '%s\n' "$resolved" | awk -v want="$(pwd -P)/data" '
+  function done_mount() {
+    if (target == "/var/lib/upyard") {
+      found++
+      if (type == "bind" && source == want && ro != "true") good++
+    }
+    target=""; source=""; type=""; ro=""
+  }
+  /^  [^ ]/ { done_mount(); service=($1 == "upyard:") }
+  service && /^      - / { done_mount() }
+  service && (/^      - type:/ || /^        type:/) { type=$NF }
+  service && (/^      - source:/ || /^        source:/) {
+    source=$0; sub(/^[[:space:]]*(- )?source:[[:space:]]*/, "", source)
+  }
+  service && (/^      - target:/ || /^        target:/) { target=$NF }
+  service && (/^      - read_only:/ || /^        read_only:/) { ro=$NF }
+  END {
+    done_mount()
+    if (found != 1 || good != 1) {
+      print "Migration stopped: upyard must mount this directory ./data read-write at /var/lib/upyard." > "/dev/stderr"
+      exit 1
+    }
+  }'
+
 docker run --rm -i --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/work" -w /work alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -s <<'SCRIPT'
 set -eu
 umask 077
-test ! -L data
-grep -q '"store_file": "auth.json"' config/config.json
-test ! -e data/auth.json
-mkdir -p data
-chown 65532:65532 data
-chmod 0700 data
-cp -p config/auth.json data/auth.json
-cp -p config/config.json config/config.json.bak
-sed -i 's#"store_file": "auth.json"#"store_file": "/var/lib/upyard/auth.json"#' config/config.json
-chown 65532:65532 data/auth.json config/config.json config/config.json.bak
-chmod 0600 data/auth.json config/config.json config/config.json.bak
-mv config/auth.json config/auth.json.pre-move
+
+fail() { echo "Migration stopped: $*" >&2; exit 1; }
+
+for d in config data; do
+  if [ -L "$d" ]; then fail "$d is a symlink"; fi
+  if [ -e "$d" ] && [ ! -d "$d" ]; then fail "$d is not a directory"; fi
+done
+[ -d config ] || fail "config directory not found"
+for f in config/config.json config/auth.json config/store.key; do
+  if [ -L "$f" ] || [ ! -f "$f" ]; then fail "$f must be an existing regular file, not a symlink"; fi
+done
+for f in data/auth.json config/config.json.bak config/auth.json.pre-move config/config.json.migrate-tmp; do
+  if [ -e "$f" ] || [ -L "$f" ]; then fail "$f already exists; nothing was changed. Keep every existing file and resolve the conflict first"; fi
+done
+n=$(grep -o '"store_file": "auth.json"' config/config.json | wc -l)
+[ "$n" -eq 1 ] || fail 'config/config.json does not contain exactly one expected "store_file": "auth.json"; nothing was changed'
+if [ -d data ]; then
+  [ "$(stat -c '%u:%g %a' data)" = "65532:65532 700" ] || fail "data must be owned by 65532:65532 with mode 0700; nothing was changed"
+fi
+
+# Prevent concurrent runs and lock out a repeat after an interrupted run.
+mkdir .upyard-migration-lock 2>/dev/null || fail ".upyard-migration-lock already exists; another migration is running or was interrupted"
+
+# Copy into a new private temporary file, then hard-link it into place.
+# ln fails instead of replacing an existing destination.
+create_copy() {
+  src=$1
+  dst=$2
+  tmp=$(mktemp "$(dirname "$dst")/.upyard-move.XXXXXX")
+  if [ "$dst" = config/config.json.migrate-tmp ]; then
+    sed 's#"store_file": "auth.json"#"store_file": "/var/lib/upyard/auth.json"#' "$src" > "$tmp"
+  else
+    cat "$src" > "$tmp"
+    cmp -s "$src" "$tmp"
+  fi
+  chown 65532:65532 "$tmp"
+  chmod 0600 "$tmp"
+  ln -T "$tmp" "$dst"
+  rm -f "$tmp"
+}
+
+if [ ! -d data ]; then
+  mkdir data
+  chown 65532:65532 data
+  chmod 0700 data
+fi
+create_copy config/config.json config/config.json.bak
+create_copy config/auth.json data/auth.json
+create_copy config/config.json config/config.json.migrate-tmp
+ln -T config/auth.json config/auth.json.pre-move
+chown 65532:65532 config/auth.json.pre-move
+chmod 0600 config/auth.json.pre-move
+
+# Switch to the new configuration, then remove only the duplicate name of the
+# old auth store, which remains available as config/auth.json.pre-move.
+mv -f config/config.json.migrate-tmp config/config.json
+rm config/auth.json
+rmdir .upyard-migration-lock
+echo "Migration complete. The data directory now contains the auth store."
 SCRIPT
+
 docker compose up -d upyard
 docker compose logs --tail 20 upyard
+)
 ```
+
+The block stops Upyard and checks that Compose mounts `./data` read-write at `/var/lib/upyard`. The helper container, the same pinned Alpine used for [directory preparation](../install.md#configured-deployment), then checks every source and destination before changing anything. It refuses if `data/auth.json`, `config/config.json.bak`, `config/auth.json.pre-move` or `config/config.json.migrate-tmp` already exists (including as a dangling symlink), and it refuses symlinked directories or source files. Existing data directories must already be owned by `65532:65532` with mode `0700`; a missing `./data` is created that way. The helper backs up `config.json`, copies and compares `auth.json`, and keeps the old store as `config/auth.json.pre-move`. Only a successful migration starts Upyard again.
+
+If the migration stops, **leave Upyard stopped** and do not delete any auth store, key or backup. If the message says nothing was changed, resolve the reported conflict and run step 3 again. If it stopped after starting to copy files (for example, because the disk is full), keep all files: the original store is still `config/auth.json` or `config/auth.json.pre-move`, and `data/auth.json` may hold a copy. Save a private backup of the whole deployment and compare those files before deciding which copy to keep.
 
 What this keeps correct:
 
 - `store_file` becomes the absolute path `/var/lib/upyard/auth.json`. `store_key_file` stays `store.key`, which still resolves to `/etc/upyard/store.key` (read-only is fine, the key is only read). The key is not moved or regenerated, so existing TOTP secrets still decrypt.
-- `./data` is `0700` and owned by `65532:65532`; the moved store, `config.json` and its backup are `0600` and owned by `65532:65532`, as the startup checks require. If you mount `./data` at another path, use that path in `store_file`.
+- `./data` is `0700` and owned by `65532:65532`; the moved store, `config.json` and its backup are `0600` and owned by `65532:65532`, as the startup checks require.
 - If you configured `audit.file`, keep it under the same `/var/lib/upyard`.
-- If the helper's `grep` fails, your `config.json` is formatted differently or already migrated. Edit `auth.store_file` by hand to `/var/lib/upyard/auth.json` instead, after copying `auth.json` into `./data` with the same mode and owner.
+- If your `config.json` is formatted differently, do not force this migration. While Upyard is stopped, make a private backup of `./config` and, if it exists, `./data`. Check that none of the destination files above exists, copy the store to `./data/auth.json` without replacing anything, and then point `auth.store_file` at the writable mount.
 
 Then recover as usual with [the commands above](#reset-a-forgotten-password) (`docker compose exec upyard ...`). The running server reloads the store and revokes sessions; after `reset-password` the user signs in, is sent to `/change-password`, and the new password is saved in `./data/auth.json`. Backups (`auth.json.bak-<timestamp>`) are created in `./data`. Once sign-in works, delete `config/auth.json.pre-move` and `config/config.json.bak`: the first still contains the old password hash.
 
-To undo, stop the service, restore `config/config.json.bak` as `config.json` and `config/auth.json.pre-move` as `auth.json` (copy a newer `data/auth.json` over it if you want to keep later changes), then start the service.
+To undo, stop the service and first make a private backup of both `./config` and `./data`. Neither `config/config.json.bak` nor the previous store should be used to overwrite a different existing `config/auth.json`; stop if that file already exists. If nothing changed after the migration, restore the backup files as `config/config.json` and `config/auth.json`. To keep later changes (for example a password reset or a new passkey), restore a copy of the current `data/auth.json` as `config/auth.json` instead. Keep `config/config.json.bak`, `config/auth.json.pre-move` and `data/auth.json` unchanged until you have verified the result.
 
 ### Alternative: temporary writable config mount (pre-release layouts only)
 
