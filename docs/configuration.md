@@ -99,7 +99,7 @@ MCP over HTTP is **disabled** unless `mcp.http_enabled` is `true`. Standalone st
 
 ## `alerts` Object (Optional Webhook Alerts)
 
-*v0.2.0, work in progress.* This release step adds only configuration, secret loading, destination validation and the locked-down outbound client. **Nothing is sent yet**: alerts are not wired into polling, so enabling them has no runtime effect until the delivery parts land. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change or test one.
+*v0.2.0, work in progress.* This release step adds only configuration, secret loading, destination validation and the locked-down outbound client. **Nothing is sent yet**: with `enabled: true` the poller only feeds an in-memory up/down decision engine (first load, restarts, stale data, new, renamed and removed monitors never alert; monitors are tracked by their Uptime Kuma `monitor_id`, or type plus name when there is none; an instance is unreachable after 2 failed polls in a row) and its events are discarded, so enabling alerts has no visible effect until the delivery parts land. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change or test one.
 
 Alerts are off unless `alerts.enabled` is `true`. Configs without an `alerts` object behave exactly as before. While alerts are off, `destinations` is not validated and no secret file is read. Unknown fields are rejected.
 

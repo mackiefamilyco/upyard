@@ -352,7 +352,7 @@ Key settings:
 
 ## Webhook alerts (v0.2.0, in progress)
 
-An optional top-level `alerts` object will let Upyard post up/down changes to Discord or ntfy. It is off by default and existing configs are unaffected. In this step only configuration, validation and the locked-down client exist: nothing is wired into polling and nothing is sent. Destination addresses, topics and tokens live in private files (`0600`) referenced from the server config only. See [docs/configuration.md](docs/configuration.md#alerts-object-optional-webhook-alerts) and the security notes in [docs/security.md](docs/security.md).
+An optional top-level `alerts` object will let Upyard post up/down changes to Discord or ntfy. It is off by default and existing configs are unaffected. In this step only configuration, validation and the locked-down client exist: the poller feeds an in-memory up/down decision engine only when alerts are enabled, and nothing is sent. Destination addresses, topics and tokens live in private files (`0600`) referenced from the server config only. See [docs/configuration.md](docs/configuration.md#alerts-object-optional-webhook-alerts) and the security notes in [docs/security.md](docs/security.md).
 
 ## Time zones
 
