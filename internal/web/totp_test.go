@@ -653,6 +653,7 @@ func TestCSRFRejectionOnAllAuthForms(t *testing.T) {
 		{"/logout", sessCookie, acctCSRF},
 		{"/login/2fa", pendingCookie, "wrong-csrf"},
 		{"/login/2fa/cancel", pendingCookie, "wrong-csrf"},
+		{"/account/timezone", sessCookie, acctCSRF},
 		{"/account/2fa/enroll", sessCookie, acctCSRF},
 		{"/account/2fa/cancel", sessCookie, acctCSRF},
 		{"/account/2fa/confirm", sessCookie, acctCSRF},

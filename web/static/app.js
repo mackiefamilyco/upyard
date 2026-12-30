@@ -253,6 +253,26 @@
     return link;
   }
 
+  function applyTimeEl(el, utcInstant, displayText) {
+    if (!el) {
+      return;
+    }
+    if (utcInstant) {
+      el.setAttribute("datetime", utcInstant);
+      el.setAttribute("title", utcInstant);
+    } else {
+      el.removeAttribute("datetime");
+      el.removeAttribute("title");
+    }
+    el.textContent = displayText || "";
+  }
+
+  function makeTimeEl(utcInstant, displayText) {
+    var el = document.createElement("time");
+    applyTimeEl(el, utcInstant, displayText);
+    return el;
+  }
+
   function renderInstances(instances) {
     var container = document.getElementById("instances-grid");
     if (!container || !Array.isArray(instances)) {
@@ -286,22 +306,16 @@
       }
       var meta = document.createElement("div");
       meta.className = "instance-meta";
-      if (inst.pinned_expiry) {
+      if (inst.pinned_expiry_display || inst.pinned_expiry) {
         var expiry = document.createElement("div");
-        var expiryTime = document.createElement("time");
-        expiryTime.setAttribute("title", inst.pinned_expiry);
-        expiryTime.textContent = "Pinned certificate expiry: " + inst.pinned_expiry;
-        expiry.appendChild(expiryTime);
+        expiry.appendChild(document.createTextNode("Pinned certificate expiry: "));
+        expiry.appendChild(makeTimeEl(inst.pinned_expiry || "", inst.pinned_expiry_display || inst.pinned_expiry));
         meta.appendChild(expiry);
       }
 
       var pollLine = document.createElement("div");
       if (inst.last_poll) {
-        var pollTime = document.createElement("time");
-        pollTime.setAttribute("datetime", inst.last_poll);
-        pollTime.setAttribute("title", inst.last_poll);
-        pollTime.textContent = inst.checked || "Never checked";
-        pollLine.appendChild(pollTime);
+        pollLine.appendChild(makeTimeEl(inst.last_poll, inst.checked || "Never checked"));
       } else {
         pollLine.textContent = inst.checked || "Never checked";
       }
@@ -511,12 +525,7 @@
     setTextById("count-up", data.summary.up);
     setTextById("count-instances-reachable", data.summary.instances_reachable);
     setTextById("count-instances-unreachable", data.summary.instances_unreachable);
-    var lastUpdated = document.getElementById("last-updated");
-    if (lastUpdated) {
-      lastUpdated.setAttribute("datetime", data.generated_at || "");
-      lastUpdated.setAttribute("title", data.generated_at || "");
-    }
-    setTextById("last-updated", data.generated_at_display || "");
+    applyTimeEl(document.getElementById("last-updated"), data.generated_at || "", data.generated_at_display || "");
 
     renderInstances(data.instances);
     renderMonitorCards(data.monitors);
@@ -544,15 +553,15 @@
       seconds = 60;
     }
     var filter = root.getAttribute("data-instance-filter") || "";
-    var apiURL = "/api/status";
+    var params = [];
     if (filter) {
-      apiURL += "?instance=" + encodeURIComponent(filter);
+      params.push("instance=" + encodeURIComponent(filter));
     }
-
     if (downOnly) {
-      apiURL += (filter ? "&" : "?") + "status=down";
+      params.push("status=down");
     }
-    apiURL += (filter || downOnly ? "&" : "?") + "signals=all";
+    params.push("signals=all");
+    var apiURL = "/api/status?" + params.join("&");
     var inFlight = false;
     var statusEl = document.getElementById("refresh-status");
 

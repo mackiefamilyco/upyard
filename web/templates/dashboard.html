@@ -3,7 +3,7 @@
   <div class="page-header">
     <h1 class="page-title">Status Overview{{if .SelectedInstance}} — {{.SelectedInstance}}{{end}}</h1>
     <div class="meta-bar">
-      <span>Updated: <time id="last-updated" datetime="{{.GeneratedAt}}" title="{{.GeneratedAt}}">{{.GeneratedAtDisplay}}</time></span>
+      <span>Updated: {{timeTag "last-updated" .GeneratedAt .GeneratedAtDisplay}}</span>
       <span id="refresh-status">Auto-refresh every {{.RefreshSeconds}}s</span>
       <button type="button" id="pause-refresh" class="btn" hidden>Pause updates</button>
       <button type="button" id="refresh-now" class="btn">Refresh</button>
@@ -72,8 +72,8 @@
         {{if .AllowHTTP}}<span class="badge tone-warn">Insecure HTTP</span>{{end}}
         {{if .TLSSkipVerify}}<span class="badge tone-crit">TLS not verified</span>{{end}}
         <div class="instance-meta">
-          {{if .PinnedExpiry}}<div>Pinned certificate expiry: <time title="{{.PinnedExpiry}}">{{.PinnedExpiry}}</time></div>{{end}}
-          {{if .LastPoll}}<div><time datetime="{{.LastPoll}}" title="{{.LastPoll}}">{{.Checked}}</time></div>{{else}}<div>{{.Checked}}</div>{{end}}
+          {{if .PinnedExpiryDisplay}}<div>Pinned certificate expiry: {{timeTag "" .PinnedExpiry .PinnedExpiryDisplay}}</div>{{end}}
+          <div>{{timeTag "" .LastPoll .Checked}}</div>
           <div>Monitors: {{.MonitorCount}}</div>
           {{- if .ErrorClass}}
           <small>Status detail: {{.ErrorClass}}</small>

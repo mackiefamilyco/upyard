@@ -16,6 +16,9 @@ You need one **Uptime Kuma API key per instance** you want to poll:
     - **Uptime Kuma v2:** creating your first API key permanently disables username/password access to `/metrics`. Update existing Prometheus scrapers to use an API key first.
     - **Uptime Kuma v3:** the `/metrics` endpoint is disabled by default and must be enabled in Uptime Kuma settings before Upyard can poll it.
 
+!!! important "Auth store needs a local filesystem"
+    If you use `auth.store_file`, keep it (and its data directory) on a local filesystem that supports `flock` advisory locking. Network filesystems and some volume drivers (NFS with `nolock`, certain FUSE mounts) do not; Upyard refuses to write the store there rather than write without a lock.
+
 ## Option 1 — Docker Compose (recommended)
 
 The fastest configured deployment uses the example Compose file from the repository: [`deploy/compose.example.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.example.yml).

@@ -139,6 +139,10 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		statusMessage = "Two-factor authentication has been disabled."
 	case "reauth_verified":
 		statusMessage = "Passkey re-authentication verified."
+	case "timezone_updated":
+		statusMessage = "Display time zone updated."
+	case "timezone_cleared":
+		statusMessage = "Display time zone reset to the instance default."
 	}
 
 	s.renderAccountPage(w, r, http.StatusOK, sess, authDoc, statusMessage, nil, "")

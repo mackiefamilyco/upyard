@@ -53,8 +53,9 @@ type MonitorSnapshot struct {
 // InstanceSnapshot is an immutable, deep-copied view of one instance at a
 // point in time.
 type InstanceSnapshot struct {
-	TLSSkipVerify bool   `json:"tls_skip_verify,omitempty"`
-	PinnedExpiry  string `json:"pinned_expiry,omitempty"`
+	TLSSkipVerify  bool      `json:"tls_skip_verify,omitempty"`
+	PinnedExpiry   string    `json:"pinned_expiry,omitempty"`
+	PinnedExpiryAt time.Time `json:"pinned_expiry_at,omitempty"`
 
 	AllowHTTP      bool              `json:"allow_http"`
 	Name           string            `json:"name"`
@@ -268,14 +269,17 @@ func (s *Store) buildInstanceSnapshotLocked(rec *instanceRecord, now time.Time) 
 	}
 
 	var expiry string
+	var expiryAt time.Time
 	if rec.pinnedExpiry != nil {
-		if t := rec.pinnedExpiry(); t != nil {
-			expiry = t.UTC().Format("2006-01-02 15:04 UTC")
+		if t := rec.pinnedExpiry(); t != nil && !t.IsZero() {
+			expiryAt = t.UTC()
+			expiry = expiryAt.Format("2006-01-02 15:04 UTC")
 		}
 	}
 	return InstanceSnapshot{
 		TLSSkipVerify:  rec.tlsSkipVerify,
 		PinnedExpiry:   expiry,
+		PinnedExpiryAt: expiryAt,
 		Name:           rec.name,
 		URL:            rec.url,
 		AllowHTTP:      rec.allowHTTP,

@@ -60,7 +60,7 @@ func (s *Server) canEnableTOTP() bool {
 	return strings.TrimSpace(s.authCfg.StoreFile) != "" && len(s.storeKey) == auth.StoreKeyBytes
 }
 
-func (s *Server) buildTOTPAccountView(authDoc *authstore.Document, sess *auth.Session, oneTimeCodes []string, errMsg string) totpAccountView {
+func (s *Server) buildTOTPAccountView(authDoc *authstore.Document, sess *auth.Session, loc *time.Location, oneTimeCodes []string, errMsg string) totpAccountView {
 	storeConfigured := strings.TrimSpace(s.authCfg.StoreFile) != ""
 	keyConfigured := len(s.storeKey) == auth.StoreKeyBytes
 	v := totpAccountView{
@@ -75,8 +75,7 @@ func (s *Server) buildTOTPAccountView(authDoc *authstore.Document, sess *auth.Se
 		if cred, err := authDoc.GetTOTP(sess.Username); err == nil && cred != nil && cred.Enabled {
 			v.Enabled = true
 			if cred.EnabledAt != nil && !cred.EnabledAt.IsZero() {
-				v.EnabledAtDisplay = cred.EnabledAt.UTC().Format("2006-01-02 15:04 UTC")
-				v.EnabledAtTitle = cred.EnabledAt.UTC().Format(time.RFC3339)
+				v.EnabledAtDisplay, v.EnabledAtTitle = formatDisplayTime(*cred.EnabledAt, loc, displayTimeMinuteLayout)
 			}
 		}
 		if cnt, err := authDoc.RecoveryCodeCount(sess.Username); err == nil {
@@ -93,34 +92,39 @@ func (s *Server) buildTOTPAccountView(authDoc *authstore.Document, sess *auth.Se
 }
 
 func (s *Server) renderAccountPage(w http.ResponseWriter, r *http.Request, status int, sess *auth.Session, authDoc *authstore.Document, noticeMsg string, oneTimeCodes []string, totpErrMsg string) {
+	s.renderAccountPageWithTimezoneError(w, r, status, sess, authDoc, noticeMsg, oneTimeCodes, totpErrMsg, "")
+}
+
+func (s *Server) renderAccountPageWithTimezoneError(w http.ResponseWriter, r *http.Request, status int, sess *auth.Session, authDoc *authstore.Document, noticeMsg string, oneTimeCodes []string, totpErrMsg, tzErrMsg string) {
+	loc := s.effectiveTimezone(sess, authDoc)
 	var items []passkeyViewItem
-	if stored, err := authDoc.ListPasskeys(sess.Username); err == nil {
-		items = make([]passkeyViewItem, 0, len(stored))
-		for _, p := range stored {
-			created := "—"
-			createdTitle := ""
-			if !p.CreatedAt.IsZero() {
-				created = p.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")
-				createdTitle = p.CreatedAt.UTC().Format(time.RFC3339)
+	if authDoc != nil {
+		if stored, err := authDoc.ListPasskeys(sess.Username); err == nil {
+			items = make([]passkeyViewItem, 0, len(stored))
+			for _, p := range stored {
+				created := "—"
+				createdTitle := ""
+				if !p.CreatedAt.IsZero() {
+					created, createdTitle = formatDisplayTime(p.CreatedAt, loc, displayTimeMinuteLayout)
+				}
+				lastUsed := ""
+				lastUsedTitle := ""
+				if p.LastUsedAt != nil && !p.LastUsedAt.IsZero() {
+					lastUsed, lastUsedTitle = formatDisplayTime(*p.LastUsedAt, loc, displayTimeMinuteLayout)
+				}
+				name := p.Name
+				if strings.TrimSpace(name) == "" {
+					name = authstore.DefaultPasskeyName
+				}
+				items = append(items, passkeyViewItem{
+					ID:                p.ID,
+					Name:              name,
+					CreatedAtDisplay:  created,
+					CreatedAtTitle:    createdTitle,
+					LastUsedAtDisplay: lastUsed,
+					LastUsedAtTitle:   lastUsedTitle,
+				})
 			}
-			lastUsed := ""
-			lastUsedTitle := ""
-			if p.LastUsedAt != nil && !p.LastUsedAt.IsZero() {
-				lastUsed = p.LastUsedAt.UTC().Format("2006-01-02 15:04 UTC")
-				lastUsedTitle = p.LastUsedAt.UTC().Format(time.RFC3339)
-			}
-			name := p.Name
-			if strings.TrimSpace(name) == "" {
-				name = authstore.DefaultPasskeyName
-			}
-			items = append(items, passkeyViewItem{
-				ID:                p.ID,
-				Name:              name,
-				CreatedAtDisplay:  created,
-				CreatedAtTitle:    createdTitle,
-				LastUsedAtDisplay: lastUsed,
-				LastUsedAtTitle:   lastUsedTitle,
-			})
 		}
 	}
 
@@ -144,6 +148,7 @@ func (s *Server) renderAccountPage(w http.ResponseWriter, r *http.Request, statu
 		StatusMessage   string
 		Passkeys        []passkeyViewItem
 		TOTP            totpAccountView
+		Timezone        timezoneAccountView
 		ReverseProxyURL string
 	}{
 		basePageData:    base,
@@ -154,7 +159,8 @@ func (s *Server) renderAccountPage(w http.ResponseWriter, r *http.Request, statu
 		PasskeyWarning:  passkeyWarning,
 		StatusMessage:   noticeMsg,
 		Passkeys:        items,
-		TOTP:            s.buildTOTPAccountView(authDoc, sess, oneTimeCodes, totpErrMsg),
+		TOTP:            s.buildTOTPAccountView(authDoc, sess, loc, oneTimeCodes, totpErrMsg),
+		Timezone:        s.buildTimezoneAccountView(authDoc, sess, tzErrMsg),
 		ReverseProxyURL: reverseProxyDocsURL,
 	}
 

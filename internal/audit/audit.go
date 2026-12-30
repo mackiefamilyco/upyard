@@ -48,6 +48,7 @@ const (
 	EventReauthSuccess            = "reauth_success"
 	EventReauthFailure            = "reauth_failure"
 	EventPasswordChanged          = "password_changed"
+	EventUserTimezoneChanged      = "user_timezone_changed"
 	EventSessionRevoked           = "session_revoked"
 	EventCLIResetPassword         = "cli_reset_password"
 	EventCLIRemovePasskeys        = "cli_remove_passkeys"
@@ -165,6 +166,8 @@ type ConfigSnapshot struct {
 	PasskeysLocalhost  bool               `json:"passkeys_localhost_only,omitempty"`
 	AuditRetentionDays int                `json:"audit_retention_days"`
 	UpdateCheck        bool               `json:"update_check"`
+	Timezone           string             `json:"timezone"`
+	LogTimezone        string             `json:"log_timezone"`
 	Instances          []InstanceSnapshot `json:"instances"`
 }
 
@@ -182,6 +185,17 @@ func DigestSecret(domain, value string) string {
 	_, _ = h.Write([]byte(value))
 	sum := h.Sum(nil)
 	return "sha256:" + hex.EncodeToString(sum[:8])
+}
+
+// normalizeSnapshotTimezone treats an empty timezone field (as found in audit
+// snapshots written before timezone and log_timezone were added) as "UTC" so
+// the first startup after upgrading does not emit a spurious config_changed
+// diff while keeping existing audit log data untouched.
+func normalizeSnapshotTimezone(zone string) string {
+	if strings.TrimSpace(zone) == "" {
+		return "UTC"
+	}
+	return zone
 }
 
 // DiffConfig compares two ConfigSnapshots and returns a secret-free summary of
@@ -215,6 +229,12 @@ func DiffConfig(prev, cur ConfigSnapshot) map[string]any {
 	}
 	if prev.AuditRetentionDays != cur.AuditRetentionDays {
 		diff["audit_retention_days"] = map[string]int{"from": prev.AuditRetentionDays, "to": cur.AuditRetentionDays}
+	}
+	if prevTZ, curTZ := normalizeSnapshotTimezone(prev.Timezone), normalizeSnapshotTimezone(cur.Timezone); prevTZ != curTZ {
+		diff["timezone"] = map[string]string{"from": prevTZ, "to": curTZ}
+	}
+	if prevLogTZ, curLogTZ := normalizeSnapshotTimezone(prev.LogTimezone), normalizeSnapshotTimezone(cur.LogTimezone); prevLogTZ != curLogTZ {
+		diff["log_timezone"] = map[string]string{"from": prevLogTZ, "to": curLogTZ}
 	}
 
 	prevInst := make(map[string]InstanceSnapshot, len(prev.Instances))

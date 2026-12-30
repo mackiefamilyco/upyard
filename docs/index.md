@@ -4,7 +4,7 @@
 
 Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check. Update checks are off by default, and Upyard sends nothing to api.github.com unless update_check is enabled.
 
-This documentation describes Upyard v0.1.0, an early release. Upyard is community-supported via [GitHub issues](https://github.com/mackiefamilyco/upyard/issues), with no SLA or guaranteed response time. It is provided under the [MIT License](https://github.com/mackiefamilyco/upyard/blob/main/LICENSE), "as is", without warranty of any kind. It covers the full instruction manual plus deeper guides and reference material:
+This documentation describes Upyard v0.1.0, an early release. Upyard is community-supported via [GitHub issues](https://github.com/mackiefamilyco/upyard/issues), with no SLA or guaranteed response time. It is provided under the [MIT License](https://github.com/mackiefamilyco/upyard/blob/main/LICENSE), "as is", without warranty of any kind. This manual covers setup, day-to-day operation, deeper guides, and reference material:
 
 <div class="grid cards" markdown>
 

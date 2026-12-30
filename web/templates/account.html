@@ -10,6 +10,47 @@
 <div class="notice tone-ok" role="status">{{.StatusMessage}}</div>
 {{- end}}
 
+<section class="panel section" aria-labelledby="timezone-heading">
+  <div class="section-head-row">
+    <h2 id="timezone-heading" class="section-title">Display Time Zone</h2>
+    {{- if .Timezone.Inherited}}
+    <span class="badge tone-neutral">Instance default</span>
+    {{- else}}
+    <span class="badge tone-ok">Personal override</span>
+    {{- end}}
+  </div>
+
+  {{- if .Timezone.ErrorMessage}}
+  <div class="notice tone-crit" role="alert">{{.Timezone.ErrorMessage}}</div>
+  {{- end}}
+
+  <p class="lead">Choose how timestamps appear on your dashboard, wall view, and account page. Storage, APIs, MCP, and audit logs always stay in UTC.</p>
+
+  <div class="totp-meta">
+    <span>Effective time zone: <strong>{{.Timezone.EffectiveZone}}</strong>{{- if .Timezone.Inherited}} (inherited from instance default){{- else}} (personal override; instance default is <strong>{{.Timezone.InstanceZone}}</strong>){{- end}}</span>
+  </div>
+
+  {{- if not .Timezone.StoreConfigured}}
+  <p>Configure <code>auth.store_file</code> (mode <code>0600</code>) in your Upyard configuration to save a personal display time zone. Without an auth store, all signed-in users inherit the instance default (<code>{{.Timezone.InstanceZone}}</code>).</p>
+  {{- else}}
+  <form class="totp-form" method="post" action="/account/timezone">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group">
+      <label class="form-label" for="account-timezone">Personal IANA time zone</label>
+      <select class="form-input" id="account-timezone" name="timezone">
+        {{- range .Timezone.Options}}
+        <option value="{{.}}"{{if eq . $.Timezone.SelectedZone}} selected{{end}}>{{.}}</option>
+        {{- end}}
+      </select>
+    </div>
+    <div class="form-actions">
+      <button type="submit" name="action" value="set" class="btn btn-primary">Save time zone</button>
+      <button type="submit" name="action" value="clear" class="btn">Use instance default ({{.Timezone.InstanceZone}})</button>
+    </div>
+  </form>
+  {{- end}}
+</section>
+
 {{- if .ReauthActive}}
 <div class="notice tone-ok" role="status">Recent re-authentication verified. You can manage passkeys and recovery codes for the next few minutes without re-entering credentials.</div>
 {{- else if and .PasskeysEnabled (gt (len .Passkeys) 0)}}
@@ -61,7 +102,7 @@
   <p class="lead">Password sign-in requires a 6-digit code from your authenticator app or a one-time recovery code.</p>
   <div class="totp-meta">
     {{- if .TOTP.EnabledAtDisplay}}
-    <span>Enabled: <time datetime="{{.TOTP.EnabledAtTitle}}" title="{{.TOTP.EnabledAtTitle}}">{{.TOTP.EnabledAtDisplay}}</time></span>
+    <span>Enabled: {{timeTag "" .TOTP.EnabledAtTitle .TOTP.EnabledAtDisplay}}</span>
     {{- end}}
     <span>Recovery codes remaining: <strong>{{.TOTP.RemainingCodes}}</strong></span>
     <span>Secret storage: Encrypted at rest (AES-256-GCM via <code>auth.store_key_file</code>)</span>
@@ -210,9 +251,9 @@
         <div class="passkey-info">
           <strong class="passkey-name">{{.Name}}</strong>
           <div class="passkey-meta">
-            <span>Added: <time datetime="{{.CreatedAtTitle}}" title="{{.CreatedAtTitle}}">{{.CreatedAtDisplay}}</time></span>
+            <span>Added: {{timeTag "" .CreatedAtTitle .CreatedAtDisplay}}</span>
             {{- if .LastUsedAtDisplay}}
-            <span>Last used: <time datetime="{{.LastUsedAtTitle}}" title="{{.LastUsedAtTitle}}">{{.LastUsedAtDisplay}}</time></span>
+            <span>Last used: {{timeTag "" .LastUsedAtTitle .LastUsedAtDisplay}}</span>
             {{- end}}
           </div>
         </div>

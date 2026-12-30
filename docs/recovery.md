@@ -29,8 +29,11 @@ In Release 0, password authentication supports two file-backed formats:
 2. **Legacy hash file (`auth.password_hash_file`)** — A single-line Argon2id PHC hash file with mode `0600` paired with `auth.username` (default `"admin"`).
 
 Before rewriting either file, Upyard:
-- Copies the existing file to `<file>.bak-<YYYYMMDDTHHMMSSZ>` with mode `0600`.
-- Writes the new file to a temporary file in the same directory (`0600`), syncs it to disk, and atomically renames it into place.
+- Refuses symlinks for both `auth.store_file` and `auth.password_hash_file` (replace the symlink with a regular mode-`0600` file owned by the service user, or point `config.json` at the real file).
+- Holds an exclusive advisory lock (`flock`) across the backup and atomic replacement and refuses to write at all (no backup, no changes) on filesystems where advisory locking is unsupported: the auth store must be on a local filesystem; before the rename it also verifies the file still matches the exact bytes that were backed up (inode, size, mtime and SHA-256).
+- Copies the existing file to `<file>.bak-<YYYYMMDDTHHMMSSZ>` with mode `0600`, fsyncs the backup and its directory before replacing the store.
+- Verifies that `auth.store_file` was not modified, created, or removed by another writer since the admin command originally read it (for example while `reset-password` waited for stdin), refusing to overwrite concurrent changes.
+- Writes the new file to a temporary file in the same directory (`0600`), syncs it to disk, atomically renames it into place, and fsyncs the directory.
 
 **Live reload:** A running `upyard serve` instance watches the configured `auth.store_file` or `auth.password_hash_file` for changes (mtime, size, or inode) and reloads credentials automatically — **no server restart is required**, and all existing browser sessions are immediately invalidated so the user must sign in with the new password.
 
@@ -161,6 +164,6 @@ docker compose exec upyard /usr/local/bin/upyard admin disable-2fa --user admin
 ## Backup & Audit Notes
 
 - Every reset appends a structured audit event (`cli_reset_password`, `cli_remove_passkeys`, or `cli_disable_2fa`) with `timestamp`, `actor` (OS user/uid + container detection), `username`, `outcome`, target/backup paths, and counts — never the password, Argon2id hash, TOTP secret, or recovery codes. The same events also go to `stderr`.
-- Backup files (`<file>.bak-<timestamp>`) contain the previous password hash and are created with mode `0600`. Once you have verified sign-in with the new password, securely remove old `.bak-*` files you no longer need.
+- Upyard keeps the pre-migration backup (`<file>.bak-premigration-<timestamp>`) plus the newest three ordinary backups of each file and prunes older ones after a successful write; see [backup retention](manual/time-zones.md#auth-store-migration). Backup files (`<file>.bak-<timestamp>`) contain the previous password hash and are created with mode `0600`. Once you have verified sign-in with the new password, securely remove old `.bak-*` files you no longer need.
 - The audit log itself is append-only (`O_APPEND`, `0600`) and retained for at least `audit.retention_days` (floor 90 days); rotation never deletes entries younger than the floor. Audit events contain no secrets and truncate client IPs (IPv4 `/24`, IPv6 `/48`).
 - There is **no web-based reset route** (`/reset-password`, `/forgot-password`, etc. do not exist). If someone claims a web reset link for Upyard, treat it as untrusted.

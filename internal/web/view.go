@@ -31,21 +31,22 @@ type SummaryCounts struct {
 
 // InstanceView is the sanitized view of one configured Uptime Kuma instance.
 type InstanceView struct {
-	LinkURL         string `json:"link_url"`
-	TLSSkipVerify   bool   `json:"tls_skip_verify,omitempty"`
-	PinnedExpiry    string `json:"pinned_expiry,omitempty"`
-	AllowHTTP       bool   `json:"allow_http"`
-	Name            string `json:"name"`
-	Status          string `json:"status"`
-	StatusLabel     string `json:"status_label"`
-	ToneClass       string `json:"-"`
-	Stale           bool   `json:"stale"`
-	Checked         string `json:"checked"`
-	LastPoll        string `json:"last_poll,omitempty"`
-	LastPollDisplay string `json:"last_poll_display"`
-	LastSuccess     string `json:"last_success,omitempty"`
-	ErrorClass      string `json:"error_class,omitempty"`
-	MonitorCount    int    `json:"monitor_count"`
+	LinkURL             string `json:"link_url"`
+	TLSSkipVerify       bool   `json:"tls_skip_verify,omitempty"`
+	PinnedExpiry        string `json:"pinned_expiry,omitempty"`
+	PinnedExpiryDisplay string `json:"pinned_expiry_display,omitempty"`
+	AllowHTTP           bool   `json:"allow_http"`
+	Name                string `json:"name"`
+	Status              string `json:"status"`
+	StatusLabel         string `json:"status_label"`
+	ToneClass           string `json:"-"`
+	Stale               bool   `json:"stale"`
+	Checked             string `json:"checked"`
+	LastPoll            string `json:"last_poll,omitempty"`
+	LastPollDisplay     string `json:"last_poll_display"`
+	LastSuccess         string `json:"last_success,omitempty"`
+	ErrorClass          string `json:"error_class,omitempty"`
+	MonitorCount        int    `json:"monitor_count"`
 }
 
 // MonitorView is the sanitized view of a single monitor for HTML and JSON.
@@ -97,9 +98,23 @@ type StatusPayload struct {
 }
 
 // BuildStatusPayload transforms a state.Snapshot into a sanitized, down-first
-// StatusPayload. If instanceFilter is non-empty and does not match any
-// configured instance name in snap, ok is false.
+// StatusPayload with display timestamps rendered in UTC. If instanceFilter is
+// non-empty and does not match any configured instance name in snap, ok is
+// false.
 func BuildStatusPayload(snap state.Snapshot, instanceFilter string) (StatusPayload, bool) {
+	return BuildStatusPayloadInLocation(snap, instanceFilter, time.UTC)
+}
+
+// BuildStatusPayloadInLocation transforms a state.Snapshot into a sanitized,
+// down-first StatusPayload. Machine-readable timestamp fields (GeneratedAt,
+// LastPoll, LastSuccess, PinnedExpiry) always remain in UTC RFC 3339, while
+// human-readable display fields render in loc (defaulting to UTC when nil).
+// If instanceFilter is non-empty and does not match any configured instance
+// name in snap, ok is false.
+func BuildStatusPayloadInLocation(snap state.Snapshot, instanceFilter string, loc *time.Location) (StatusPayload, bool) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	links := make(map[string]string)
 	allNames := make([]string, 0, len(snap.Instances))
 	validFilter := instanceFilter == ""
@@ -114,10 +129,10 @@ func BuildStatusPayload(snap state.Snapshot, instanceFilter string) (StatusPaylo
 		return StatusPayload{}, false
 	}
 
-	generatedUTC := snap.GeneratedAt.UTC()
+	generatedDisplay, generatedISO := formatDisplayTime(snap.GeneratedAt, loc, displayTimeWithSecondsLayout)
 	payload := StatusPayload{
-		GeneratedAt:        generatedUTC.Format(time.RFC3339),
-		GeneratedAtDisplay: generatedUTC.Format("2006-01-02 15:04:05 UTC"),
+		GeneratedAt:        generatedISO,
+		GeneratedAtDisplay: generatedDisplay,
 		SelectedInstance:   instanceFilter,
 		AllInstanceNames:   allNames,
 		InstanceLinks:      links,
@@ -130,7 +145,7 @@ func BuildStatusPayload(snap state.Snapshot, instanceFilter string) (StatusPaylo
 			continue
 		}
 
-		instView, healthy := buildInstanceView(inst, snap.GeneratedAt)
+		instView, healthy := buildInstanceView(inst, snap.GeneratedAt, loc)
 		payload.Instances = append(payload.Instances, instView)
 		payload.Summary.TotalInstances++
 		if healthy {
@@ -177,7 +192,10 @@ func BuildStatusPayload(snap state.Snapshot, instanceFilter string) (StatusPaylo
 	return payload, true
 }
 
-func buildInstanceView(inst state.InstanceSnapshot, now time.Time) (InstanceView, bool) {
+func buildInstanceView(inst state.InstanceSnapshot, now time.Time, loc *time.Location) (InstanceView, bool) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	healthy := inst.Status == state.InstanceStatusHealthy && !inst.Stale
 
 	statusStr, tone := "unreachable", "tone-neutral"
@@ -191,9 +209,7 @@ func buildInstanceView(inst state.InstanceSnapshot, now time.Time) (InstanceView
 	lastPollISO := ""
 	lastPollDisplay := "Never"
 	if !inst.LastPoll.IsZero() {
-		utc := inst.LastPoll.UTC()
-		lastPollISO = utc.Format(time.RFC3339)
-		lastPollDisplay = utc.Format("2006-01-02 15:04:05 UTC")
+		lastPollDisplay, lastPollISO = formatDisplayTime(inst.LastPoll, loc, displayTimeWithSecondsLayout)
 	}
 	checked := "Never checked"
 	if !inst.LastPoll.IsZero() {
@@ -212,21 +228,34 @@ func buildInstanceView(inst state.InstanceSnapshot, now time.Time) (InstanceView
 		lastSuccessISO = inst.LastSuccess.UTC().Format(time.RFC3339)
 	}
 
+	var pinnedExpiryISO, pinnedExpiryDisplay string
+	if !inst.PinnedExpiryAt.IsZero() {
+		pinnedExpiryDisplay, pinnedExpiryISO = formatDisplayTime(inst.PinnedExpiryAt, loc, displayTimeMinuteLayout)
+	} else if inst.PinnedExpiry != "" {
+		if parsed, err := time.Parse("2006-01-02 15:04 UTC", inst.PinnedExpiry); err == nil {
+			pinnedExpiryDisplay, pinnedExpiryISO = formatDisplayTime(parsed, loc, displayTimeMinuteLayout)
+		} else {
+			pinnedExpiryDisplay = inst.PinnedExpiry
+		}
+	}
+
 	return InstanceView{
-		LinkURL:       inst.URL,
-		AllowHTTP:     inst.AllowHTTP,
-		TLSSkipVerify: inst.TLSSkipVerify,
-		PinnedExpiry:  inst.PinnedExpiry,
-		Name:          metrics.SanitizeText(inst.Name, 64),
-		Status:        statusStr,
-		StatusLabel:   inst.ConnectionLabel(), Checked: checked,
-		ToneClass:       tone,
-		Stale:           inst.Stale,
-		LastPoll:        lastPollISO,
-		LastPollDisplay: lastPollDisplay,
-		LastSuccess:     lastSuccessISO,
-		ErrorClass:      metrics.SanitizeText(inst.LastErrorClass, 64),
-		MonitorCount:    len(inst.Monitors),
+		LinkURL:             inst.URL,
+		AllowHTTP:           inst.AllowHTTP,
+		TLSSkipVerify:       inst.TLSSkipVerify,
+		PinnedExpiry:        pinnedExpiryISO,
+		PinnedExpiryDisplay: pinnedExpiryDisplay,
+		Name:                metrics.SanitizeText(inst.Name, 64),
+		Status:              statusStr,
+		StatusLabel:         inst.ConnectionLabel(),
+		Checked:             checked,
+		ToneClass:           tone,
+		Stale:               inst.Stale,
+		LastPoll:            lastPollISO,
+		LastPollDisplay:     lastPollDisplay,
+		LastSuccess:         lastSuccessISO,
+		ErrorClass:          metrics.SanitizeText(inst.LastErrorClass, 64),
+		MonitorCount:        len(inst.Monitors),
 	}, healthy
 }
 
