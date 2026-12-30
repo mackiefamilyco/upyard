@@ -45,6 +45,18 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
 
 Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted config directory, writes `auth.json` into the writable data mount, and never overwrites existing files. For a scripted run use `-i` instead of `-it` and use the hidden prompts or a private answer file; see [First-run wizard](init-wizard.md#scripted-in-docker). The auth store stays writable for the running server (forced password change, passkeys, TOTP, per-user time zones) and for the recovery commands, while the config directory mount remains read-only.
 
+If the wizard reports that some instances failed their first check, it has still saved the configuration. Fix the URL, API key or TLS settings in `./config`, then run this check from the deployment directory before continuing to the start steps below:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
+  "$IMAGE" check -config /etc/upyard/config.json
+```
+
+Do not rerun the wizard over the saved files. The same `<DIGEST>` replacement applies to this command.
+
 #### Start Upyard after the wizard
 
 In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.

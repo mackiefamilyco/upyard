@@ -180,6 +180,8 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		}
 		storePath = filepath.Join(dataDir, "auth.json")
 	}
+	// The first pass ignores lookup errors so the directory checks can report
+	// them; after those checks, fail closed on any unexpected error.
 	if err := checkLegacyStore(true); err != nil {
 		return err
 	}

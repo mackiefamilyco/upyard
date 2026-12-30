@@ -61,6 +61,8 @@ docker compose start
 )
 ```
 
+If the backup fails after stopping Upyard, the service remains stopped. Resolve the error (remove the incomplete archive only if needed) and retry, or start the original service again.
+
 Restore into a **new empty directory**, with the old deployment still stopped:
 
 ```bash
@@ -110,7 +112,7 @@ sudo tar --numeric-owner -xpf /path/to/upyard-backup.tar
 )
 ```
 
-In that new directory, run the [standalone Docker start command](installation.md#start-upyard-after-the-wizard). Sign in and verify your passkeys and two-factor authentication before removing the old container or the old deployment.
+Change your current shell to that new directory (`/path/to/new-empty-directory`) and run the [standalone Docker start command](installation.md#start-upyard-after-the-wizard). Sign in and verify your passkeys and two-factor authentication before removing the old container or the old deployment.
 
 ## Plain binary
 

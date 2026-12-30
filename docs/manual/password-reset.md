@@ -201,7 +201,7 @@ done
 n=$(grep -o '"store_file": "auth.json"' config/config.json | wc -l)
 [ "$n" -eq 1 ] || fail 'config/config.json does not contain exactly one expected "store_file": "auth.json"; nothing was changed'
 if [ -d data ]; then
-  [ "$(stat -c '%u:%g %a' data)" = "65532:65532 700" ] || fail "data must be owned by 65532:65532 with mode 0700; nothing was changed"
+  [ "$(stat -c '%u:%g %a' data)" = "65532:65532 700" ] || fail "data must be owned by 65532:65532 with mode 0700; nothing was changed. Inspect data, and if it is your existing data directory set its owner to 65532:65532 and its mode to 0700, then retry"
 fi
 
 # Prevent concurrent runs and lock out a repeat after an interrupted run.
@@ -252,7 +252,7 @@ docker compose logs --tail 20 upyard
 
 The block stops Upyard and checks that Compose mounts `./data` read-write at `/var/lib/upyard`. The helper container, the same pinned Alpine used for [directory preparation](../install.md#configured-deployment), then checks every source and destination before changing anything. It refuses if `data/auth.json`, `config/config.json.bak`, `config/auth.json.pre-move` or `config/config.json.migrate-tmp` already exists (including as a dangling symlink), and it refuses symlinked directories or source files. Existing data directories must already be owned by `65532:65532` with mode `0700`; a missing `./data` is created that way. The helper backs up `config.json`, copies and compares `auth.json`, and keeps the old store as `config/auth.json.pre-move`. Only a successful migration starts Upyard again.
 
-If the migration stops, **leave Upyard stopped** and do not delete any auth store, key or backup. If the message says nothing was changed, resolve the reported conflict and run step 3 again. If it stopped after starting to copy files (for example, because the disk is full), keep all files: the original store is still `config/auth.json` or `config/auth.json.pre-move`, and `data/auth.json` may hold a copy. Save a private backup of the whole deployment and compare those files before deciding which copy to keep.
+If the migration stops, **leave Upyard stopped** and do not delete any auth store, key or backup. If the message says nothing was changed, resolve the reported conflict and run step 3 again. If the helper was interrupted after starting to copy files, it may leave `.upyard-migration-lock`. Do not remove that lock or rerun the migration until you have identified and preserved the current auth store. If it stopped after starting to copy files (for example, because the disk is full), keep all files: the original store is still `config/auth.json` or `config/auth.json.pre-move`, and `data/auth.json` may hold a copy. Save a private backup of the whole deployment and compare those files before deciding which copy to keep.
 
 What this keeps correct:
 

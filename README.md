@@ -139,6 +139,18 @@ For a scripted run use `-i` without `-t` and use the hidden prompts or a private
 
 The generated config references `store.key` and the API key files relatively, next to itself, and the auth store by its absolute `-data-dir` path.
 
+If the wizard reports that some instances failed their first check, it has still saved the configuration. Fix the URL, API key or TLS settings in `./config`, then run this check from the deployment directory before continuing to the start steps below:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
+  "$IMAGE" check -config /etc/upyard/config.json
+```
+
+Do not rerun the wizard over the saved files. The same `<DIGEST>` replacement applies to this command.
+
 #### Start Upyard after the wizard
 
 In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
