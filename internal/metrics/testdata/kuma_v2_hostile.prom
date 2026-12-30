@@ -1,0 +1,27 @@
+# Mocked Uptime Kuma v2 /metrics fixture with hostile inputs, credentials,
+# duplicate names, push tokens, control/format characters, and malformed lines.
+
+# Malformed lines that must be skipped without panicking
+this_is_not_a_valid_line
+monitor_status{monitor_id="bad" 1
+monitor_status{monitor_id="unterminated} 1
+monitor_status{monitor_id="bad_escape",monitor_name="a\qb"} 1
+monitor_status{monitor_id="nan_val",monitor_name="NaN Monitor"} NaN
+monitor_status{monitor_id="inf_val",monitor_name="Inf Monitor"} +Inf
+monitor_status{monitor_id="extra_tokens",monitor_name="Extra"} 1 1700000000 trailing
+
+# Monitor with credentials in URL, query string, fragment, and sensitive tags
+monitor_status{monitor_id="10",monitor_name="Auth Service",monitor_type="http",monitor_url="https://admin:s3cr3tP4ss@auth.example.com:8443/v1/health?api_key=leakme#frag",monitor_hostname="null",monitor_port="null",api_key="uk2_abcdefghijklmnopqrstuvwxyz123456",env="prod",notes="Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"} 1
+monitor_response_time{monitor_id="10",monitor_name="Auth Service",monitor_type="http",monitor_url="https://admin:s3cr3tP4ss@auth.example.com:8443/v1/health?api_key=leakme#frag",monitor_hostname="null",monitor_port="null",api_key="uk2_abcdefghijklmnopqrstuvwxyz123456",env="prod",notes="Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"} 54
+
+# Push monitor with secret token path
+monitor_status{monitor_id="11",monitor_name="Cron Job Push",monitor_type="push",monitor_url="https://kuma.internal:3001/api/push/9f8e7d6c5b4a3210fedcba?status=up",monitor_hostname="null",monitor_port="null",secret_tag="my-internal-value"} 1
+
+# Hostile monitor name containing <script>, escaped quotes, control chars (\n, BEL), and bidi format override (U+202E)
+monitor_status{monitor_id="12",monitor_name="<script>alert(\"xss\")</script>\nline2‮evil",monitor_type="http",monitor_url="javascript:alert(1)",monitor_hostname="badhost.local",monitor_port="null",tag_xss="<img src=x onerror=\"alert(1)\">"} 0
+
+# Duplicate monitor names with distinct monitor IDs
+monitor_status{monitor_id="20",monitor_name="Shared API",monitor_type="http",monitor_url="https://us-east.example.com/status",monitor_hostname="null",monitor_port="null",region="us-east"} 1
+monitor_status{monitor_id="21",monitor_name="Shared API",monitor_type="http",monitor_url="https://eu-west.example.com/status",monitor_hostname="null",monitor_port="null",region="eu-west"} 0
+monitor_cert_days_remaining{monitor_id="21",monitor_name="Shared API",monitor_type="http",monitor_url="https://eu-west.example.com/status",monitor_hostname="null",monitor_port="null",region="eu-west"} -3
+monitor_cert_is_valid{monitor_id="21",monitor_name="Shared API",monitor_type="http",monitor_url="https://eu-west.example.com/status",monitor_hostname="null",monitor_port="null",region="eu-west"} 0

@@ -1,0 +1,166 @@
+# Operator Recovery Guide
+
+Run recovery commands as the service user (UID 65532 in the container). The config and secret files must be regular files owned by that user, with mode 0600 or 0400.
+
+Upyard intentionally provides **no web-based password reset** or account recovery endpoint. Recovery is performed only by an operator with local shell or container access via the `upyard admin` CLI.
+
+Every recovery command — success or failure — is appended to the **audit log** (when `audit.file` is configured) and to `stderr`, recording **who** (OS username/uid via `os/user`, plus container detection when running in Docker/Podman/Kubernetes), **when** (timestamp), the action, and the target user. **Passwords, hashes, TOTP secrets, and recovery codes are never logged or printed.**
+
+## Quick-start volumes
+
+If the first password prompt was interrupted before initialization, repeat the interactive [quick start](install.md#local-docker-quick-start). For a forgotten password on an initialized volume, back up the volume privately and run the following with the same image and volume.
+
+```bash
+docker stop upyard
+docker run --rm -it --read-only --cap-drop ALL --security-opt no-new-privileges -v upyard-data:/quickstart "$(docker inspect --format "{{.Image}}" upyard)" admin reset-password --quick-start --user admin
+docker start upyard
+```
+
+For a **lost passkey**, replace `reset-password` with `remove-passkeys` in the stopped-volume sequence above. For **lost 2FA** with no remaining recovery codes, substitute `disable-2fa`. These commands remove all passkeys or clear TOTP and its recovery codes respectively. They back up the existing store before rewriting. Re-enroll through Account immediately after signing in.
+
+For a password reset, enter and confirm the temporary password on stdin. Recovery requires exclusive access, preserves the store key and second factors, and forces a password change at next login. Stopping the server clears in-memory sessions.
+
+
+## How Credentials Are Stored & Reloaded
+
+In Release 0, password authentication supports two file-backed formats:
+
+1. **Versioned auth store (`auth.store_file`)** — Recommended for new setups and required for WebAuthn passkeys and optional TOTP 2FA (part of Release 0). Stores a versioned JSON document (`"version": 1`) with mode `0600`. If `auth.store_file` is configured alongside `auth.password_hash_file` or `auth.password_hash_env`, the config hash seeds the user until `auth.store_file` is written (for example on first passkey registration or `upyard admin reset-password`); once `auth.store_file` exists, it is the source of truth.
+2. **Legacy hash file (`auth.password_hash_file`)** — A single-line Argon2id PHC hash file with mode `0600` paired with `auth.username` (default `"admin"`).
+
+Before rewriting either file, Upyard:
+- Copies the existing file to `<file>.bak-<YYYYMMDDTHHMMSSZ>` with mode `0600`.
+- Writes the new file to a temporary file in the same directory (`0600`), syncs it to disk, and atomically renames it into place.
+
+**Live reload:** A running `upyard serve` instance watches the configured `auth.store_file` or `auth.password_hash_file` for changes (mtime, size, or inode) and reloads credentials automatically — **no server restart is required**, and all existing browser sessions are immediately invalidated so the user must sign in with the new password.
+
+> If you configured `auth.password_hash_env` instead of a file, `upyard admin reset-password` cannot modify an environment variable in place. Generate a new hash with `upyard hash-password`, update the environment variable in your service manager or Compose configuration, and restart Upyard.
+
+---
+
+## Forgot Password
+
+`upyard admin reset-password` verifies that the user exists, reads the new password from `stdin` (never from command-line arguments and never echoed when attached to a terminal), writes a new Argon2id hash, creates a `0600` backup, and logs the reset.
+
+`reset-password` **only** resets the password. It intentionally does **not** remove TOTP 2FA, recovery codes, or passkeys — use `upyard admin disable-2fa` or `upyard admin remove-passkeys` for that. It also sets a `must_change_password` flag on the account: at next login the user must choose a new password on the CSRF-protected `/change-password` page before reaching the dashboard, and the running server revokes all active sessions when it reloads the updated store.
+
+### Plain Binary
+
+```bash
+./upyard admin reset-password --user admin -config /path/config.json
+```
+
+If `UPYARD_CONFIG` is already exported in your environment, `-config` can be omitted:
+
+```bash
+UPYARD_CONFIG=/etc/upyard/config.json ./upyard admin reset-password --user admin
+```
+
+For non-interactive automation (for example, piping from a password manager — avoid shell history leaks):
+
+```bash
+./upyard admin reset-password --user admin -config /path/config.json < /path/to/new-password.tmp
+```
+
+#### Plain-Binary File Permissions
+
+- The directory containing `auth.store_file` or `auth.password_hash_file` must be writable by the operator running the command so Upyard can create `<file>.bak-<timestamp>` and the atomic temporary file before renaming.
+- The resulting credential file and backup file are both written with mode `0600`. If you run `upyard admin` as a different user than the Upyard service account, ensure ownership matches the service user (`chown upyard:upyard /etc/upyard/auth.json`).
+
+### Docker or Compose
+
+In the official distroless image, the Upyard binary is located at `/usr/local/bin/upyard`, runs as `nonroot` (UID `65532`, GID `65532`), and the Compose example sets `UPYARD_CONFIG=/etc/upyard/config.json`. The image leaves it unset. The following commands assume the environment variable is configured.
+
+```bash
+# Standalone container
+docker exec -it upyard /usr/local/bin/upyard admin reset-password --user admin
+# Or from the Compose project directory
+docker compose exec upyard /usr/local/bin/upyard admin reset-password --user admin
+```
+
+To pass an explicit config path inside the container:
+
+```bash
+# Standalone container
+docker exec -it upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json
+# Or from the Compose project directory
+docker compose exec upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json
+```
+
+#### Container Mount Permissions
+
+Because atomic replacement (`temp file + backup + rename`) writes in the parent directory of the credential file:
+
+- **Writable auth directory (supports `docker exec` in-place resets):** Mount a dedicated host directory (for example `./auth:/var/lib/upyard/auth` with mode `0700` owned by `65532:65532`) and set `"store_file": "/var/lib/upyard/auth/auth.json"` in `config.json`. Keep the container root filesystem `read_only: true`.
+- **Read-only legacy hash file** — [Rotate a Compose secret](install.md#rotate-a-compose-secret) to back up and replace the hash as UID 65532. Recreating the service picks up the new inode for single-file bind mounts.
+
+---
+
+## Lost Passkey
+
+If you lose your security key or device passkey, remove all registered passkeys for your account locally with `upyard admin remove-passkeys`. The command verifies the user exists, clears all passkeys for that user in `auth.store_file` (leaving your password intact), writes a `0600` backup (`<file>.bak-<timestamp>`) before atomically rewriting the store (`0600`), and logs the timestamp, username, action, and count removed to `stderr` without printing any secrets or credential material.
+
+### Plain Binary
+
+```bash
+./upyard admin remove-passkeys --user admin -config /path/config.json
+```
+
+### Docker or Compose
+
+```bash
+# Standalone container
+docker exec -it upyard /usr/local/bin/upyard admin remove-passkeys --user admin
+# Or from the Compose project directory
+docker compose exec upyard /usr/local/bin/upyard admin remove-passkeys --user admin
+```
+
+### After Removing Passkeys
+
+1. A running `upyard serve` instance detects the updated `auth.store_file` automatically (when using a writable auth directory) and invalidates existing sessions — no restart required.
+2. Open `/login` and sign in with your **username and password**.
+3. Open **Account** (`/account`) and register a new passkey (see [docs/passkeys.md](passkeys.md)).
+
+---
+
+## Lost 2FA (TOTP) Device
+
+If you lose access to your authenticator app, you have two recovery options:
+
+### Option 1: Sign in with a One-Time Recovery Code
+
+When you enrolled TOTP 2FA on `/account`, Upyard displayed 10 one-time recovery codes (`XXXX-XXXX-XXXX-XXXX`). Enter any unused recovery code on the `/login/2fa` verification screen to sign in (that code is immediately removed from `auth.store_file` so it cannot be reused). Once signed in, open **Account** (`/account`) to disable 2FA and enroll a new authenticator device, or regenerate a fresh set of recovery codes.
+
+### Option 2: Operator CLI Recovery (`upyard admin disable-2fa`)
+
+If you also lost your recovery codes, an operator with local shell or container access can disable TOTP 2FA and clear all recovery codes for the user. The command verifies the user exists, clears `totp` and `recovery_codes` in `auth.store_file` (leaving your password and passkeys intact), writes a `0600` backup (`<file>.bak-<timestamp>`) before atomically rewriting the store (`0600`), and logs the timestamp, username, action, and cleared recovery-code count to `stderr` without printing any secrets.
+
+#### Plain Binary
+
+```bash
+./upyard admin disable-2fa --user admin -config /path/config.json
+```
+
+#### Docker or Compose
+
+```bash
+# Standalone container
+docker exec -it upyard /usr/local/bin/upyard admin disable-2fa --user admin
+# Or from the Compose project directory
+docker compose exec upyard /usr/local/bin/upyard admin disable-2fa --user admin
+```
+
+#### After Disabling 2FA
+
+1. A running `upyard serve` instance detects the updated `auth.store_file` automatically (when using a writable auth directory) and invalidates existing sessions — no restart required.
+2. Open `/login` and sign in with your **username and password**.
+3. Open **Account** (`/account`) to re-enroll a new authenticator app and save new recovery codes (see [docs/two-factor.md](two-factor.md)).
+
+---
+
+## Backup & Audit Notes
+
+- Every reset appends a structured audit event (`cli_reset_password`, `cli_remove_passkeys`, or `cli_disable_2fa`) with `timestamp`, `actor` (OS user/uid + container detection), `username`, `outcome`, target/backup paths, and counts — never the password, Argon2id hash, TOTP secret, or recovery codes. The same events also go to `stderr`.
+- Backup files (`<file>.bak-<timestamp>`) contain the previous password hash and are created with mode `0600`. Once you have verified sign-in with the new password, securely remove old `.bak-*` files you no longer need.
+- The audit log itself is append-only (`O_APPEND`, `0600`) and retained for at least `audit.retention_days` (floor 90 days); rotation never deletes entries younger than the floor. Audit events contain no secrets and truncate client IPs (IPv4 `/24`, IPv6 `/48`).
+- There is **no web-based reset route** (`/reset-password`, `/forgot-password`, etc. do not exist). If someone claims a web reset link for Upyard, treat it as untrusted.

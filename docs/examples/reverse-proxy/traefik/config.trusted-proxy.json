@@ -1,0 +1,18 @@
+{
+  "listen_addr": "0.0.0.0:8080",
+  "poll_interval": "60s",
+  "request_timeout": "10s",
+  "history_length": 60,
+  "auth": {
+    "mode": "trusted_proxy",
+    "trusted_proxies": ["192.0.2.10/32"],
+    "required_header": "Remote-User"
+  },
+  "instances": [
+    {
+      "name": "prod-kuma",
+      "url": "https://kuma.example.com",
+      "api_key_file": "/run/secrets/prod_kuma_api_key"
+    }
+  ]
+}

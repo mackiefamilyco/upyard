@@ -1,0 +1,18 @@
+{{define "content"}}
+<section class="panel" aria-labelledby="about-heading">
+  <h1 id="about-heading" class="page-title">About Upyard</h1>
+  <p class="lead">A central dashboard for Uptime Kuma.</p>
+
+  {{template "productInfo" .}}
+  <details>
+    <summary>What's new{{if .NotesVersion}} in {{.NotesVersion}}{{end}}</summary>
+    <pre class="release-notes">{{if .Notes}}{{.Notes}}{{else}}No release notes for this build.{{end}}</pre>
+  </details>
+
+  <div class="notice tone-note">
+    <strong>Read-only design:</strong> Upyard polls each configured Uptime Kuma instance's Prometheus <code>/metrics</code> endpoint using GET requests only. It does not modify monitors, accept API keys in the browser, or load external scripts or fonts. Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+  </div>
+
+  <p><a href="/">Return to dashboard</a></p>
+</section>
+{{end}}

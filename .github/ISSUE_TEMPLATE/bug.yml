@@ -1,0 +1,23 @@
+name: Bug report
+description: Report unexpected behavior
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste API keys, unredacted configs, or `/metrics` output containing secrets.**
+
+        Never include secrets or private hostnames, including in screenshots or logs.
+        [Report security issues privately](https://github.com/mackiefamilyco/upyard/security/advisories/new).
+  - type: textarea
+    id: details
+    attributes:
+      label: Steps to reproduce
+      description: Include the version, deployment method, expected result and actual result.
+    validations:
+      required: true
+  - type: textarea
+    id: redacted-config
+    attributes:
+      label: Redacted configuration
+      description: Include only relevant settings. Remove credentials, tokens, private hostnames and addresses.
+      render: json

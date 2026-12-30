@@ -1,0 +1,79 @@
+# Installation
+
+Upyard runs two ways: as a **plain static binary** on a Linux host, or as a **hardened container image** (Docker / Docker Compose). Both use the same configuration file and the same `upyard` CLI. For copy-paste setup scripts, see the [install guide](../install.md).
+
+!!! warning "Before you expose it"
+    Do not publish port `8080` directly to the internet. Keep Upyard on `127.0.0.1` or an internal Docker network and place it behind a TLS reverse proxy — see the [reverse proxy guide](../reverse-proxy.md).
+
+## Prerequisites
+
+You need one **Uptime Kuma API key per instance** you want to poll:
+
+1. In Uptime Kuma, open **Settings → API Keys** and create a dedicated key for Upyard.
+2. Keep each key in its own file with mode `0600` (or `0400`), or in an environment variable referenced by `api_key_env`.
+
+!!! important "Uptime Kuma version notes"
+    - **Uptime Kuma v2:** creating your first API key permanently disables username/password access to `/metrics`. Update existing Prometheus scrapers to use an API key first.
+    - **Uptime Kuma v3:** the `/metrics` endpoint is disabled by default and must be enabled in Uptime Kuma settings before Upyard can poll it.
+
+## Option 1 — Docker Compose (recommended)
+
+The fastest configured deployment uses the example Compose file from the repository: [`deploy/compose.example.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.example.yml).
+
+1. Copy `deploy/compose.example.yml` to `compose.yml` in a new deployment directory, and copy [`config.example.json`](https://github.com/mackiefamilyco/upyard/blob/main/config.example.json) to `config.json` next to it.
+2. Replace `<DIGEST>` with the 64-hex-character signed index digest from the release notes (see [Verify the image](upgrades.md#verify-the-image) to verify the signature).
+3. Prepare the bind directories as UID/GID `65532:65532` with files `0400` and the data directory `0700` (a helper command is in the [install guide](../install.md#configured-deployment)).
+4. Prepare `secrets/password.hash`, `secrets/store.key` (one per deployment, never regenerated), and one `secrets/<name>.key` per instance; the setup script in the install guide creates all of these for you.
+5. Start with `docker compose up -d`.
+
+The Compose example runs the container read-only with all capabilities dropped, publishes only `127.0.0.1:8080:8080`, mounts secrets read-only, and keeps the one writable path (`./data` → `/var/lib/upyard`) for the auth store and audit log. A built-in health check calls `upyard healthcheck`, which requests `GET /healthz` on the configured listen address — no `curl` needed in the image.
+
+### Running the wizard inside the container
+
+If you do not want to hand-write `config.json`, run the interactive wizard in the container and mount the result read-only. The wizard only writes into a real directory owned by `65532:65532` with mode `0700`; the helper below prepares `config` that way (it refuses a symlinked `config` and adjusts only the directory itself, never recursively):
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
+```
+
+Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `auth.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted directory and never overwrites existing files. See [First-run wizard](init-wizard.md).
+
+### Quick start without a config file
+
+For a single-instance trial you can skip the config file entirely: `docker run ... "$IMAGE" serve --quick-start` reads the instance list from the `UPYARD_INSTANCES` environment variable, asks for an admin password on stdin, and stores credentials in a named volume. The full quick-start script is in the [install guide](../install.md#local-docker-quick-start). Use Compose for mounted secrets in any real deployment.
+
+## Option 2 — Plain binary
+
+Build the static binary from source with Go 1.27.5+:
+
+```bash
+git clone --branch v0.1.0 https://github.com/mackiefamilyco/upyard.git
+cd upyard
+go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=0.1.0" -o dist/upyard ./cmd/upyard
+sudo install -m 0755 dist/upyard /usr/local/bin/upyard
+```
+
+Then create a dedicated service account and a private config directory:
+
+```bash
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin upyard
+sudo mkdir -m 0700 /etc/upyard && sudo chown upyard:upyard /etc/upyard
+sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
+sudo -u upyard /usr/local/bin/upyard serve -config /etc/upyard/config.json
+```
+
+The wizard asks for the listen address, HTTPS/cookie security, the opt-in update check, each Uptime Kuma instance (URL, API key, optional `link_url`, TLS preferences), and the admin username and password — and writes everything next to the config with mode `0600`. See [First-run wizard](init-wizard.md).
+
+If you prefer to write the files yourself, the manual equivalent (including `openssl rand -hex 32` for the store key and `upyard hash-password` for the password hash) is documented step by step in the [install guide](../install.md#manual-setup).
+
+## After installing
+
+1. Test Uptime Kuma connectivity once: `upyard check -config /etc/upyard/config.json` (or `docker compose run --rm upyard check`).
+2. Open the dashboard at `http://127.0.0.1:8080` and sign in as `admin` (or the username you chose). Use HTTPS or localhost so secure cookies work.
+3. Put a TLS reverse proxy in front for anything beyond local access.
+4. Read [Backup & restore](backup-restore.md) before you rely on the deployment.
+
+The Upyard CLI also provides `upyard hash-password` (print an Argon2id PHC hash from stdin), `upyard admin` recovery commands ([Password reset](password-reset.md)), `upyard mcp` (the [read-only MCP server](../mcp.md)), and `upyard healthcheck` for containers.

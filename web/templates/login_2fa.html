@@ -1,0 +1,26 @@
+{{define "content"}}
+<section class="panel panel-narrow" aria-labelledby="totp-heading">
+  <h1 id="totp-heading" class="page-title">Two-Factor Verification</h1>
+  <p class="lead">Enter the 6-digit code from your authenticator app, or a one-time recovery code.</p>
+
+  {{- if .ErrorMessage}}
+  <div class="notice tone-crit" role="alert">{{.ErrorMessage}}</div>
+  {{- end}}
+
+  <form method="post" action="/login/2fa">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group">
+      <label class="form-label" for="totp-code">Authentication or recovery code</label>
+      <input class="form-input mono-input" id="totp-code" name="code" type="text" inputmode="text" autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX-XXXX-XXXX" required autofocus>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary btn-full">Verify and sign in</button>
+    </div>
+  </form>
+
+  <form class="secondary-action-form" method="post" action="/login/2fa/cancel">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button type="submit" class="btn btn-full">Cancel and return to sign in</button>
+  </form>
+</section>
+{{end}}

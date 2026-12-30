@@ -1,0 +1,8 @@
+upyard.example.com {
+	# HSTS: keep commented out until HTTPS works for this domain AND every
+	# subdomain you plan to serve. Enabling too early can lock users out.
+	# header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Caddy sets X-Forwarded-Proto and X-Forwarded-For automatically.
+	reverse_proxy 127.0.0.1:8080
+}

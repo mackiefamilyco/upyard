@@ -1,0 +1,97 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.PageTitle}} — Upyard, by SteadyHarden</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script src="/static/theme-init.js"></script>
+  <link rel="stylesheet" href="/static/style.css">
+  {{- if gt .RefreshSeconds 0}}
+  <noscript><meta http-equiv="refresh" content="{{.RefreshSeconds}}"></noscript>
+  {{- end}}
+  <script src="/static/app.js" defer></script>
+  {{- if .LoadPasskeysJS}}
+  <script src="/static/passkeys.js" defer></script>
+  {{- end}}
+</head>
+<body{{if .Wall}} class="wall"{{end}}>
+  {{if not .Wall}}
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="/">
+        <img class="brand-logo brand-logo-light" src="/static/mark.svg" alt="" width="32" height="32">
+        <img class="brand-logo brand-logo-dark" src="/static/mark-dark.svg" alt="" width="32" height="32">
+        <span class="brand-text">
+          <span class="brand-name">Upyard</span>
+          <span class="brand-sub">by SteadyHarden</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        {{- if not .HideNavLinks}}
+        <a class="nav-link" href="/"{{if eq .ActiveNav "dashboard"}} aria-current="page"{{end}}>Dashboard</a>
+        {{- if .ShowAccount}}
+        <a class="nav-link" href="/account"{{if eq .ActiveNav "account"}} aria-current="page"{{end}}>Account</a>
+        {{- end}}
+        <a class="nav-link" href="/about"{{if eq .ActiveNav "about"}} aria-current="page"{{end}}>About</a>
+        {{- end}}
+        <button type="button" id="theme-toggle" class="btn" aria-pressed="false">Dark mode</button>
+        {{- if .ShowLogout}}
+        <form class="logout-form" method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <button type="submit" class="btn">Log out</button>
+        </form>
+        {{- end}}
+      </nav>
+    </div>
+  </header>{{end}}
+
+  <main id="main-content" class="site-main">
+    <div class="container">
+      {{if .UpdateTag}}<aside class="notice tone-note update-banner"><span>A new Upyard release is available.</span> <a href="https://github.com/mackiefamilyco/upyard/releases/tag/{{.UpdateTag}}" target="_blank" rel="noopener noreferrer">{{.UpdateTag}} available</a> <button type="button" class="btn" data-dismiss>Dismiss</button></aside>{{end}}
+      {{if and .Notes (eq .ActiveNav "dashboard")}}<section class="panel whats-new"><div class="whats-new-head"><h2>What's new in {{.NotesVersion}}</h2><form method="post" action="/whats-new/dismiss"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button type="submit" class="btn">Dismiss</button></form></div><pre class="release-notes">{{.Notes}}</pre></section>{{end}}
+      {{template "content" .}}
+    </div>
+  </main>
+
+  {{if not .Wall}}<footer class="site-footer">
+    <div class="container product-info">
+      {{template "productLinks" .}}
+      © 2026 Mackie Family Co. LLC. Released under the MIT License.
+      {{template "independence" .}}
+    </div>
+  </footer>{{end}}
+</body>
+</html>
+{{end}}
+
+{{define "productLinks"}}
+<div class="product-brand">
+  <span>
+    <img class="brand-logo-light" src="/static/mark.svg" alt="" width="16" height="16">
+    <img class="brand-logo-dark" src="/static/mark-dark.svg" alt="" width="16" height="16">
+    Upyard™ by SteadyHarden™
+  </span>
+  <span>{{buildVersion}}</span>
+  <a class="footer-link" href="https://github.com/mackiefamilyco/upyard/releases" target="_blank" rel="noopener noreferrer">Check for updates</a>
+</div>
+<div class="product-links">
+  <a class="footer-link" href="https://github.com/mackiefamilyco/upyard#readme" target="_blank" rel="noopener noreferrer">Docs</a>
+  <a class="footer-link" href="https://github.com/mackiefamilyco/upyard" target="_blank" rel="noopener noreferrer">GitHub</a>
+  <a class="footer-link" href="https://github.com/mackiefamilyco/upyard/security/advisories/new" target="_blank" rel="noopener noreferrer">Report a security issue</a>
+  <a class="footer-link" href="https://github.com/mackiefamilyco/upyard/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+  <a class="footer-link" href="https://steadyharden.com/upyard/?utm_source=upyard&amp;utm_medium=app&amp;utm_campaign=footer" target="_blank" rel="noopener noreferrer">More from SteadyHarden →</a>
+</div>
+{{end}}
+
+{{define "independence"}}Upyard, by SteadyHarden is an independent project by Mackie Family Co. LLC. It is not affiliated with, endorsed by, or sponsored by Uptime Kuma or its maintainers.{{end}}
+
+{{define "productInfo"}}
+<div class="product-info">
+  {{template "productLinks" .}}
+  {{template "independence" .}}
+</div>
+{{end}}

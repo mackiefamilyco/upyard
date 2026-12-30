@@ -1,0 +1,20 @@
+# Wall mode
+
+Wall mode is the always-on display view for kiosks, TVs, and NOC screens: open **`/?view=wall`** to get large, down-first status tiles without navigation, filters, or footer.
+
+![Upyard wall view, dark theme: summary counts, instance health cards and large per-monitor status tiles with heartbeat bars.](../screenshots/wall-dark.png)
+
+## What it shows
+
+- The same summary counts and instance health as the dashboard, with large per-monitor status tiles ordered down-first.
+- Each tile keeps its text status badge on a separate line below the monitor name, with heartbeat bars for recent history.
+- It uses the **same login, filters, and refresh interval** as the regular dashboard — sign in first, and an instance filter in the URL still applies.
+
+## Operating tips
+
+- **Pause to read, resume to refresh.** Use the pause control to freeze a snapshot for reading or screenshots, then resume to fetch fresh data.
+- **Light/dark follows the browser.** The pre-paint theme initialization honors `prefers-color-scheme`, and the theme toggle is available in the header where shown; pick dark for TV walls.
+- Wall mode renders the same UTC-labeled timestamps as the dashboard — hover any timestamp for the exact instant. See [Time zones](time-zones.md).
+- Unreachable or stale instances show no heartbeat bars or certificate warnings, exactly like the dashboard.
+
+For everyday interactive use, the regular dashboard offers the monitor table, certificate warning strip, filters, and display toggles.

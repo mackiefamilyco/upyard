@@ -1,0 +1,12 @@
+# Upyard, by SteadyHarden — Forbidden literal strings list
+# One case-insensitive literal per line. Blank lines and lines starting with '#' are ignored.
+# Private values that must never be committed (home IP, private lab hostnames, personal emails)
+# should be passed via an uncommitted file referenced by FORBIDDEN_STRINGS_EXTRA
+# (or via the repository secret FORBIDDEN_STRINGS in CI).
+
+KumaHub
+KumaDash
+KumaCentral
+KumaWatch
+Upyard Kuma
+SteadyHarden Kuma

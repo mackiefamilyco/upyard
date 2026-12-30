@@ -1,0 +1,174 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release-image:
+    name: Build, scan and archive release image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build release container image
+        id: build
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          VERSION="${GITHUB_REF_NAME#v}"
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "VERSION=$VERSION" \
+            -t "ghcr.io/mackiefamilyco/upyard:$VERSION" --output type=oci,dest=upyard.oci.tar .
+          if ! command -v skopeo >/dev/null; then
+            apt-get download skopeo
+            dpkg-deb -x skopeo_*.deb "$RUNNER_TEMP/skopeo"
+            export PATH="$RUNNER_TEMP/skopeo/usr/bin:$PATH"
+          fi
+          for arch in amd64 arm64; do
+            tag="upyard:release-$arch"
+            skopeo --override-os linux --override-arch "$arch" copy oci-archive:upyard.oci.tar "docker-archive:image-$arch.tar:$tag"
+            docker load --input "image-$arch.tar"
+            id=$(docker create --platform "linux/$arch" "$tag")
+            docker cp "$id:/usr/local/bin/upyard" "upyard-linux-$arch"
+            docker cp "$id:/usr/share/doc/upyard/THIRD_PARTY_NOTICES.txt" "notices-$arch"
+            docker rm "$id"
+          done
+          cmp notices-amd64 notices-arm64
+          mv notices-amd64 THIRD_PARTY_NOTICES.txt
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Scan amd64 release image with Trivy (HIGH, CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: "image-amd64.tar"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: false
+          vuln-type: "os,library"
+          severity: "HIGH,CRITICAL"
+
+      - name: Scan arm64 release image with Trivy (HIGH, CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: "image-arm64.tar"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: false
+          vuln-type: "os,library"
+          severity: "HIGH,CRITICAL"
+
+      - name: Generate SPDX JSON SBOM for amd64
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: "docker-archive:image-amd64.tar"
+          format: "spdx-json"
+          upload-artifact: false
+          upload-release-assets: false
+          output-file: "upyard-${{ steps.build.outputs.version }}.spdx.json"
+
+      - name: Generate SPDX JSON SBOM for arm64
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: "docker-archive:image-arm64.tar"
+          format: "spdx-json"
+          upload-artifact: false
+          upload-release-assets: false
+          output-file: "upyard-${{ steps.build.outputs.version }}-arm64.spdx.json"
+
+      - name: Checksum extracted assets
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          sha256sum upyard-linux-{amd64,arm64} "upyard-$VERSION.spdx.json" "upyard-$VERSION-arm64.spdx.json" THIRD_PARTY_NOTICES.txt > SHA256SUMS
+
+      - name: Save multi-platform image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upyard-oci
+          path: upyard.oci.tar
+          if-no-files-found: error
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: |
+            upyard-linux-amd64
+            upyard-linux-arm64
+            upyard-*.spdx.json
+            THIRD_PARTY_NOTICES.txt
+            SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    needs: release-image
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Publish the OCI index and sign by digest
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ghcr.io/mackiefamilyco/upyard
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name upyard-oci
+          gh run download "$GITHUB_RUN_ID" --name release-assets
+          sha256sum -c SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! command -v skopeo >/dev/null; then
+            apt-get download skopeo
+            dpkg-deb -x skopeo_*.deb "$RUNNER_TEMP/skopeo"
+            export PATH="$RUNNER_TEMP/skopeo/usr/bin:$PATH"
+          fi
+          expected=$(tar -xOf upyard.oci.tar index.json | jq -er '
+            .manifests | select(length == 1) | .[0] |
+            select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest')
+          skopeo copy --preserve-digests --authfile "$HOME/.docker/config.json" --all --digestfile digest.txt oci-archive:upyard.oci.tar "docker://$IMAGE:$version"
+          digest=$(cat digest.txt)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$digest" == "$expected" ]]
+          ref="$IMAGE@$digest"
+          docker buildx imagetools inspect --raw "$ref" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] | contains(["amd64","arm64"])'
+          cosign sign --yes "$ref"
+          cosign attest --yes --type spdxjson --predicate "upyard-$version.spdx.json" "$ref"
+          cosign attest --yes --type spdxjson --predicate "upyard-$version-arm64.spdx.json" "$ref"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Create GitHub release for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name release-assets
+          sha256sum -c SHA256SUMS
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "Signed image: ghcr.io/mackiefamilyco/upyard@$DIGEST (SPDX attestations attached for both amd64 and arm64)" \
+            upyard-linux-amd64 upyard-linux-arm64 THIRD_PARTY_NOTICES.txt SHA256SUMS upyard-*.spdx.json

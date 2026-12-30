@@ -1,0 +1,37 @@
+# HELP process_cpu_user_seconds_total Total user CPU time spent in seconds.
+# TYPE process_cpu_user_seconds_total counter
+process_cpu_user_seconds_total 1.42
+
+# HELP monitor_cert_days_remaining The number of days remaining until the certificate expires
+# TYPE monitor_cert_days_remaining gauge
+monitor_cert_days_remaining{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public=""} 42
+
+# HELP monitor_cert_is_valid Is the certificate still valid? (1 = Yes, 0= No)
+# TYPE monitor_cert_is_valid gauge
+monitor_cert_is_valid{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public=""} 1
+
+# HELP monitor_response_time Monitor Response Time (ms)
+# TYPE monitor_response_time gauge
+monitor_response_time{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public=""} 128
+monitor_response_time{monitor_id="2",monitor_name="Database Primary",monitor_type="port",monitor_url="https://",monitor_hostname="db1.internal",monitor_port="5432",env="production",tier="data"} -1
+monitor_response_time{monitor_id="3",monitor_name="Nightly Backup",monitor_type="push",monitor_url="https://kuma.example.com/api/push/SuperSecretPushToken998877?status=up&msg=OK&ping=",monitor_hostname="null",monitor_port="null",env="ops"} 15
+monitor_response_time{monitor_id="4",monitor_name="Edge DNS",monitor_type="dns",monitor_url="https://",monitor_hostname="dns.example.org",monitor_port="53",env="infra"} 9
+
+# HELP monitor_response_time_seconds Monitor Response Time (seconds)
+# TYPE monitor_response_time_seconds gauge
+monitor_response_time_seconds{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public=""} 0.128
+monitor_response_time_seconds{monitor_id="5",monitor_name="Worker Queue",monitor_type="http",monitor_url="https://queue.internal/ready",monitor_hostname="null",monitor_port="null",env="staging"} 0.0455
+
+# HELP monitor_status Monitor Status (1 = UP, 0= DOWN, 2= PENDING, 3= MAINTENANCE)
+# TYPE monitor_status gauge
+monitor_status{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public=""} 1
+monitor_status{monitor_id="2",monitor_name="Database Primary",monitor_type="port",monitor_url="https://",monitor_hostname="db1.internal",monitor_port="5432",env="production",tier="data"} 0
+monitor_status{monitor_id="3",monitor_name="Nightly Backup",monitor_type="push",monitor_url="https://kuma.example.com/api/push/SuperSecretPushToken998877?status=up&msg=OK&ping=",monitor_hostname="null",monitor_port="null",env="ops"} 1
+monitor_status{monitor_id="4",monitor_name="Edge DNS",monitor_type="dns",monitor_url="https://",monitor_hostname="dns.example.org",monitor_port="53",env="infra"} 2
+monitor_status{monitor_id="5",monitor_name="Worker Queue",monitor_type="http",monitor_url="https://queue.internal/ready",monitor_hostname="null",monitor_port="null",env="staging"} 3
+
+# HELP monitor_uptime_ratio Monitor uptime ratio
+# TYPE monitor_uptime_ratio gauge
+monitor_uptime_ratio{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public="",window="1d"} 0.9995
+monitor_uptime_ratio{monitor_id="1",monitor_name="Marketing Site",monitor_type="http",monitor_url="https://example.com/health?check=1#top",monitor_hostname="null",monitor_port="null",env="production",team="web",public="",window="30d"} 0.998
+monitor_uptime_ratio{monitor_id="2",monitor_name="Database Primary",monitor_type="port",monitor_url="https://",monitor_hostname="db1.internal",monitor_port="5432",env="production",tier="data",window="1d"} 0.85

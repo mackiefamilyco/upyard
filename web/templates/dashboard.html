@@ -1,0 +1,203 @@
+{{define "content"}}
+<div id="dashboard-root" data-refresh-seconds="{{.RefreshSeconds}}" data-instance-filter="{{.SelectedInstance}}">
+  <div class="page-header">
+    <h1 class="page-title">Status Overview{{if .SelectedInstance}} — {{.SelectedInstance}}{{end}}</h1>
+    <div class="meta-bar">
+      <span>Updated: <time id="last-updated" datetime="{{.GeneratedAt}}" title="{{.GeneratedAt}}">{{.GeneratedAtDisplay}}</time></span>
+      <span id="refresh-status">Auto-refresh every {{.RefreshSeconds}}s</span>
+      <button type="button" id="pause-refresh" class="btn" hidden>Pause updates</button>
+      <button type="button" id="refresh-now" class="btn">Refresh</button>
+    </div>
+  </div>
+  {{if not .Wall}}<div class="notification-setting">
+    <label><input id="notifications" type="checkbox" disabled aria-describedby="notification-note"> Enable desktop notifications</label>
+    <span id="notification-note" role="status">Requires JavaScript.</span>
+  </div>
+
+  {{end}}
+  <section class="section" aria-labelledby="summary-heading">
+    <h2 id="summary-heading" class="sr-only">Summary Counts</h2>
+    <div class="summary-grid">
+      <div class="summary-card tone-crit">
+        <span class="summary-label">Down</span>
+        <span class="summary-value" id="count-down">{{.Summary.Down}}</span>
+      </div>
+      <div class="summary-card tone-warn">
+        <span class="summary-label">Pending</span>
+        <span class="summary-value" id="count-pending">{{.Summary.Pending}}</span>
+      </div>
+      <div class="summary-card tone-neutral">
+        <span class="summary-label">Unknown</span>
+        <span class="summary-value" id="count-unknown">{{.Summary.Unknown}}</span>
+      </div>
+      <div class="summary-card tone-note">
+        <span class="summary-label">Maintenance</span>
+        <span class="summary-value" id="count-maintenance">{{.Summary.Maintenance}}</span>
+      </div>
+      <div class="summary-card tone-ok">
+        <span class="summary-label">Up</span>
+        <span class="summary-value" id="count-up">{{.Summary.Up}}</span>
+      </div>
+      <div class="summary-card tone-ok">
+        <span class="summary-label">Instances Reachable</span>
+        <span class="summary-value" id="count-instances-reachable">{{.Summary.InstancesReachable}}</span>
+      </div>
+      <div class="summary-card tone-neutral">
+        <span class="summary-label">Instances Unreachable</span>
+        <span class="summary-value" id="count-instances-unreachable">{{.Summary.InstancesUnreachable}}</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="expiry tone-warn" id="expiry"{{if not .Certificates}} hidden{{end}}>
+    <h2 class="section-title">Certificates expiring within {{.CertExpiryDays}} days or overdue</h2>
+    <ul id="expiry-list">{{range .Certificates}}<li>{{.Instance}} · {{.Name}} — {{.Expiry}}</li>{{end}}</ul>
+  </section>
+  <section class="section" aria-labelledby="instances-heading">
+    <h2 id="instances-heading" class="section-title">Instances</h2>
+    {{if not .AllInstanceNames}}<p>No instances configured. Set UPYARD_INSTANCES to a JSON list with name, url and api_key_env for each Kuma instance, supply the named environment variables and recreate the container with the same volume.</p>{{end}}
+    {{if not .Wall}}<nav class="filter-bar" aria-label="Filter by instance">
+      <a class="filter-pill" href="/{{if .DownOnly}}?status=down{{end}}"{{if eq .SelectedInstance ""}} aria-current="true"{{end}}>All instances</a>
+      {{- range .AllInstanceNames}}
+      <span class="kuma-controls">{{if index $.InstanceLinks .}}<a class="kuma-link" href="{{index $.InstanceLinks .}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.}} in Uptime Kuma">{{.}} <span aria-hidden="true">↗</span></a>{{else}}{{.}}{{end}} <a class="filter-pill" aria-label="Filter by {{.}}" href="/?instance={{.}}{{if $.DownOnly}}&amp;status=down{{end}}"{{if eq $.SelectedInstance .}} aria-current="true"{{end}}>Filter</a></span>
+      {{- end}}
+    </nav>{{end}}
+    <div class="instances-grid" id="instances-grid">
+      {{- range .Instances}}
+      <article class="instance-card">
+        <div class="instance-card-head">
+          <h3 class="instance-name">{{template "instance-link" .}}</h3>
+          <span class="badge {{.ToneClass}}">{{.StatusLabel}}</span>
+        </div>
+        {{if .AllowHTTP}}<span class="badge tone-warn">Insecure HTTP</span>{{end}}
+        {{if .TLSSkipVerify}}<span class="badge tone-crit">TLS not verified</span>{{end}}
+        <div class="instance-meta">
+          {{if .PinnedExpiry}}<div>Pinned certificate expiry: <time title="{{.PinnedExpiry}}">{{.PinnedExpiry}}</time></div>{{end}}
+          {{if .LastPoll}}<div><time datetime="{{.LastPoll}}" title="{{.LastPoll}}">{{.Checked}}</time></div>{{else}}<div>{{.Checked}}</div>{{end}}
+          <div>Monitors: {{.MonitorCount}}</div>
+          {{- if .ErrorClass}}
+          <small>Status detail: {{.ErrorClass}}</small>
+          {{- end}}
+        </div>
+      </article>
+      {{- end}}
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="monitors-heading">
+    <h2 id="monitors-heading" class="section-title">Monitors</h2>
+    {{if not .Wall}}<nav class="filter-bar" aria-label="Filter monitors by status">
+      <a class="filter-pill" href="/{{if .SelectedInstance}}?instance={{.SelectedInstance}}{{end}}"{{if not .DownOnly}} aria-current="true"{{end}}>All monitors</a>
+      <a class="filter-pill" href="/?status=down{{if .SelectedInstance}}&amp;instance={{.SelectedInstance}}{{end}}"{{if .DownOnly}} aria-current="true"{{end}}>Down only</a>
+    </nav>{{end}}
+
+    {{if not .Wall}}
+    <div id="display-options" hidden>
+      <button class="btn" type="button" id="compact" aria-pressed="false">Compact</button>
+      {{range .Instances}}<span class="kuma-controls">{{template "instance-link" .}} <button aria-label="Toggle {{.Name}} monitors" class="btn" type="button" data-group="{{.Name}}" aria-expanded="true" aria-controls="monitor-cards monitor-table-body">Monitors</button></span>{{end}}
+    </div>
+    {{end}}
+    <div class="monitor-cards" id="monitor-cards">
+      {{- if not .Monitors}}
+      <div class="panel empty-state">{{if .DownOnly}}No monitors reported down. Check instance reachability above.{{else}}No monitors reported yet.{{end}}</div>
+      {{- else}}
+      {{- range .Monitors}}
+      <article class="monitor-card" data-instance="{{.Instance}}">
+        <div class="monitor-card-head">
+          <h3 class="monitor-name">{{template "instance-link" .}}</h3>
+          <span class="badge {{.ToneClass}}">{{.StatusLabel}}</span>
+        </div>
+        {{template "beats" .}}
+        <dl class="monitor-dl">
+          <dt>Instance</dt>
+          <dd>{{template "monitor-instance" .}}</dd>
+          <dt>Type</dt>
+          <dd>{{if .Type}}{{.Type}}{{else}}—{{end}}</dd>
+          <dt>Response</dt>
+          <dd class="num">{{.ResponseTimeDisplay}}</dd>
+          <dt>Cert expiry</dt>
+          <dd class="num">{{.CertExpiryDisplay}}</dd>
+          <dt>Target</dt>
+          <dd>
+            {{- if .SafeURL}}
+            <a class="url-link mono" href="{{.SafeURL}}" target="_blank" rel="noopener noreferrer">{{.DisplayURL}}</a>
+            {{- else if .DisplayTarget}}
+            <span class="mono">{{.DisplayTarget}}</span>
+            {{- else}}—{{end}}
+          </dd>
+          <dt>Tags</dt>
+          <dd>
+            {{- if .Tags}}
+            <div class="tag-list">
+              {{- range .Tags}}
+              <span class="tag">{{.}}</span>
+              {{- end}}
+            </div>
+            {{- else}}—{{end}}
+          </dd>
+        </dl>
+      </article>
+      {{- end}}
+      {{- end}}
+    </div>
+
+    <div class="monitor-table-wrap">
+      <table class="monitor-table">
+        <thead>
+          <tr>
+            <th scope="col">Status</th>
+            <th scope="col">Monitor</th>
+            <th scope="col">Instance</th>
+            <th scope="col">Type</th>
+            <th scope="col">Response</th>
+            <th scope="col">Cert Expiry</th>
+            <th scope="col">Target</th>
+            <th scope="col">Tags</th>
+          </tr>
+        </thead>
+        <tbody id="monitor-table-body">
+          {{- if not .Monitors}}
+          <tr>
+            <td colspan="8" class="empty-state">{{if .DownOnly}}No monitors reported down. Check instance reachability above.{{else}}No monitors reported yet.{{end}}</td>
+          </tr>
+          {{- else}}
+          {{- range .Monitors}}
+          <tr data-instance="{{.Instance}}">
+            <td><span class="badge {{.ToneClass}}">{{.StatusLabel}}</span></td>
+            <td>{{template "instance-link" .}}{{template "beats" .}}</td>
+            <td>{{template "monitor-instance" .}}</td>
+            <td>{{if .Type}}{{.Type}}{{else}}—{{end}}</td>
+            <td class="num">{{.ResponseTimeDisplay}}</td>
+            <td class="num">{{.CertExpiryDisplay}}</td>
+            <td>
+              {{- if .SafeURL}}
+              <a class="url-link mono" href="{{.SafeURL}}" target="_blank" rel="noopener noreferrer">{{.DisplayURL}}</a>
+              {{- else if .DisplayTarget}}
+              <span class="mono">{{.DisplayTarget}}</span>
+              {{- else}}—{{end}}
+            </td>
+            <td>
+              {{- if .Tags}}
+              <div class="tag-list">
+                {{- range .Tags}}
+                <span class="tag">{{.}}</span>
+                {{- end}}
+              </div>
+              {{- else}}—{{end}}
+            </td>
+          </tr>
+          {{- end}}
+          {{- end}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{{end}}
+
+{{define "beats"}}{{if .History}}
+<div class="beats"><span aria-hidden="true">{{range .History}}<i class="beat-{{.}}" title="{{.}}"></i>{{end}}</span>{{.HistoryLabel}}</div>
+{{end}}{{end}}
+
+{{define "instance-link"}}{{if .LinkURL}}<a class="kuma-link" href="{{.LinkURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Name}} in Uptime Kuma">{{.Name}} <span aria-hidden="true">↗</span></a>{{else}}{{.Name}}{{end}}{{end}}
+{{define "monitor-instance"}}{{if .InstanceURL}}<a class="kuma-link" href="{{.InstanceURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Instance}} in Uptime Kuma">{{.Instance}} <span aria-hidden="true">↗</span></a>{{else}}{{.Instance}}{{end}}{{end}}

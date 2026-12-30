@@ -1,0 +1,386 @@
+# Installing Upyard
+
+Upyard can run either as a standalone static binary or inside a hardened rootless/non-root container. Release 0 never writes monitor data to disk; the only disk writes during normal serving are append-only audit log entries when `audit.file` is configured (as in `config.example.json`), plus `0600` auth store updates (passkey/TOTP/recovery-code changes and explicit local operator `upyard admin` recovery commands), each with a backup before rewrite.
+
+> **Exposing Upyard over HTTPS?** Keep Upyard on localhost or an internal Docker network with no published port and place it behind a TLS reverse proxy — see [docs/reverse-proxy.md](reverse-proxy.md) for copy-paste Caddy, Traefik, and nginx + certbot configs. For operator password recovery, see [docs/recovery.md](recovery.md).
+
+## Prerequisites: Uptime Kuma API Keys
+
+Upyard polls each Uptime Kuma instance's `/metrics` endpoint using HTTP Basic Auth (empty username, API key as password).
+
+1. In each Uptime Kuma instance, go to **Settings > API Keys** and create a dedicated key for Upyard.
+2. Save each key into its own file with permissions `0600` (or `0400`).
+
+> **Important Uptime Kuma version warnings:**
+> - **Uptime Kuma v2:** Creating your first API key **permanently disables username/password access to `/metrics`**. Update any existing Prometheus scrapers to use an API key before enabling API keys.
+> - **Uptime Kuma v3:** The `/metrics` endpoint is **disabled by default** and must be explicitly enabled in Uptime Kuma settings before Upyard can poll it.
+
+## Option 1: Build and Run the Binary
+
+Use a fresh Linux host with Git, Go 1.27.5+, Bash and OpenSSL. This creates a dedicated service account and stops if the account or installation directories already exist. Use an Uptime Kuma HTTPS origin without a trailing slash.
+
+### Guided setup with `upyard init`
+
+The interactive wizard is the fastest first run: it asks for each Uptime Kuma instance (name, URL, API key with hidden input stored in a new mode-`0600` file or an existing environment variable, optional `link_url`, and TLS preferences in the order `ca_file`, `tls_fingerprint_sha256` pin, last-resort `tls_skip_verify` with an explicit warning), then the listen address, cookie security, the opt-in `update_check`, and the admin username/password (stored only as an Argon2id hash). It writes the config plus `auth.json`, `store.key`, and `kuma-N.key` next to the config — all mode `0600` — and **refuses to run** if the config, auth store, or store key already exists. Before writing anything, it also checks the data directory: an existing one must be a real directory (symlinks are refused, even dangling ones or via a trailing slash) owned by the running user with mode `0700`, and a missing one is created with mode `0700`; an unsafe directory stops the setup with the exact `chmod`/`chown`/`mkdir` fix and is never modified. The generated config is validated with the same loader `upyard serve` uses, and anything the wizard created is removed again when validation or the first connection check cannot finish. The wizard ends by running `upyard check`.
+
+```bash
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin upyard
+sudo mkdir -m 0700 /etc/upyard && sudo chown upyard:upyard /etc/upyard
+sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
+sudo -u upyard /usr/local/bin/upyard serve -config /etc/upyard/config.json
+```
+
+The wizard also reads its answers from stdin in prompt order when stdin is not a terminal, so scripted setups can pipe every answer — secrets included — without putting them on argv. See the [README quick start](https://github.com/mackiefamilyco/upyard/blob/main/README.md#option-1-plain-binary) for a complete example. Run it with `-config` pointing at a dedicated private directory — without `-config` (or `UPYARD_CONFIG`) the wizard targets `./config.json` in the current directory, and its safety checks then judge that directory (a `0755` project checkout, say) instead of a private one; `-config ./upyard-data/config.json` gives it its own directory, created with mode `0700` when missing. To keep the audit log across restarts, add `"audit": {"file": "/var/lib/upyard/audit.log"}` (on a `0700` directory owned by the service user) to the generated config before starting `serve`.
+
+### Manual setup
+
+The manual equivalent of the wizard (full control over every file) is:
+
+```bash
+(
+set +x
+set -eu -o pipefail
+git clone --branch v0.1.0 https://github.com/mackiefamilyco/upyard.git
+cd upyard
+go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=0.1.0" -o dist/upyard ./cmd/upyard
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin upyard
+sudo mkdir -m 0700 /etc/upyard /var/lib/upyard
+sudo chown upyard:upyard /etc/upyard /var/lib/upyard
+sudo install -m 0755 dist/upyard /usr/local/bin/upyard
+write_private() {
+  sudo -u upyard sh -ec 'umask 077; set -C; cat > "$1"' sh "/etc/upyard/$1"
+}
+IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
+[[ $origin =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]
+IFS= read -rs -p 'Uptime Kuma metrics API key: ' key
+printf '\n'
+printf '%s\n' "${key:?}" | write_private kuma.key
+unset key
+openssl rand -hex 32 | write_private store.key
+/usr/local/bin/upyard hash-password | write_private password.hash
+write_private config.json <<JSON
+{
+  "listen_addr": "127.0.0.1:8080",
+  "auth": {"mode":"password","username":"admin","cookie_secure":true,
+    "password_hash_file":"/etc/upyard/password.hash",
+    "store_key_file":"/etc/upyard/store.key",
+    "store_file":"/var/lib/upyard/auth.json"},
+  "audit":{"file":"/var/lib/upyard/audit.log"},
+  "instances":[{"name":"Demo","url":"$origin","api_key_file":"/etc/upyard/kuma.key"}]
+}
+JSON
+sudo -u upyard /usr/local/bin/upyard check -config /etc/upyard/config.json
+sudo -u upyard /usr/local/bin/upyard serve -config /etc/upyard/config.json
+)
+```
+
+Use a current browser for `http://localhost` and HTTPS elsewhere. If the browser rejects Secure cookies on localhost, use HTTPS there too.
+
+Sign in at <http://localhost:8080> as `admin`. The installed binary is `/usr/local/bin/upyard`. Back up all four files under `/etc/upyard` (`config.json`, `password.hash`, `store.key`, `kuma.key`) together with `/var/lib/upyard` (`audit.log`, rotated logs, `auth.json` once written, and its backups).
+
+## Option 2: Docker / Docker Compose (Hardened)
+
+[Build from source](#build-from-source) or [verify the signed image](manual/upgrades.md#verify-the-image).
+
+### Container Networking & Authentication Requirement
+
+Bind Upyard to `0.0.0.0:8080` inside the container so Docker can forward requests. Enable authentication for this non-loopback listener and publish the port on host loopback for local access.
+
+#### Local Docker quick start
+
+The signed Linux amd64 and arm64 image is planned for Saturday, January 2, 2027, alongside the public v0.1.0 release. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
+
+Create a metrics API key in Uptime Kuma under **Settings → API Keys**. In Bash, replace the digest and enter an HTTPS origin without a trailing slash. The first command runs interactively. Enter and confirm the dashboard password, wait for startup, then press Ctrl-C once to stop the foreground server. If Docker reports an interrupt (130), the script checks the initialization marker before restarting detached. The final check tests Uptime Kuma connectivity using the container environment while Upyard holds the volume lock.
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+(
+set +x
+IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
+[[ $origin =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || exit 1
+IFS= read -rs -p 'Uptime Kuma metrics API key: ' KUMA_KEY
+printf '\n'
+test -n "$KUMA_KEY" || exit 1
+export KUMA_KEY
+export UPYARD_INSTANCES="[{\"name\":\"Demo\",\"url\":\"$origin\",\"api_key_env\":\"KUMA_KEY\"}]"
+# Upyard stores, compares and logs times in UTC; the container defaults to UTC.
+# Add -e TZ=Europe/Berlin to the options below only to change the container clock, not log timestamps.
+opts=(--read-only --cap-drop ALL --security-opt no-new-privileges
+      -p 127.0.0.1:8080:8080 -v upyard-data:/quickstart -e KUMA_KEY -e UPYARD_INSTANCES)
+docker run --rm -it "${opts[@]}" "$IMAGE" serve --quick-start || {
+  [[ $? == 130 ]] || exit 1
+  docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
+    --user 65532:65532 -v upyard-data:/quickstart:ro \
+    alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 test -s /quickstart/data/ready || exit 1
+}
+docker run -d --restart unless-stopped --name upyard "${opts[@]}" "$IMAGE" serve --quick-start || exit 1
+docker ps --filter name=upyard
+docker logs --tail 30 upyard
+docker exec upyard /usr/local/bin/upyard check --quick-start
+)
+```
+
+Open <http://localhost:8080> as `admin`. Docker administrators can inspect environment variables. Use Compose for mounted secrets. The volume retains credentials across restarts. If interrupted before entering the password, repeat initialization. If initialization partially wrote files, restore the complete volume from a private backup. Never delete individual files. Use `docker start upyard` after a normal stop. See [lost passkey, 2FA and password recovery](recovery.md#quick-start-volumes) and [backups](install.md#backup-and-restore).
+
+For a standalone password hash, pipe one password line from a secret manager into this command and redirect the result to a private file.
+
+```bash
+docker run --rm -i "$IMAGE" hash-password
+```
+
+**Down only** keeps instance health and totals visible. Bookmark `/?status=down&instance=Demo`. Desktop notifications are off by default and work only while the dashboard tab is open. Use HTTPS or localhost. The browser saves your choice locally. All instances contribute to the tab count and alerts even when filtered. Monitor changes while an instance is stale or unreachable do not trigger desktop notifications. The first fresh poll establishes a new baseline. Browser polling can be suspended or miss short outages. Configure **Uptime Kuma’s own notifications for real alerting**.
+
+#### Configured deployment
+
+The setup script includes the full single-instance JSON configuration. Its `create` helper preserves an existing `config/config.json`, so you can rerun setup without overwriting your settings.
+
+Alternatively, run the interactive `upyard init` wizard inside the container to generate the configuration and its private sibling files (`auth.json`, `store.key`, `kuma-1.key`, all mode `0600`) into a directory you then mount read-only. Answer `0.0.0.0:8080` for the listen address. The wizard never overwrites existing files, so re-running it on a configured directory stops before changing anything. It only writes into a real directory owned by `65532:65532` with mode `0700` — prepare `config` with the Alpine helper below (it refuses a symlinked `config` and adjusts only the directory itself, never recursively):
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
+```
+
+Keep `-it` on that command: the wizard reads the Uptime Kuma API key and the admin password as hidden input, which needs a terminal (`-t`), and piping scripted answers on stdin needs `-i` (see the [README quick start](https://github.com/mackiefamilyco/upyard/blob/main/README.md#option-1-plain-binary) for a complete piped example).
+
+This concise subset of `deploy/compose.example.yml` mounts directories for first-time setup. Save it as `compose.yml` in a new deployment directory and run the commands there. **Replace `<DIGEST>`** with the 64 hexadecimal characters of the signed index digest from the v0.1.0 release notes or [build from source](#build-from-source).
+
+```yaml
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - ./config:/etc/upyard:ro
+      - ./secrets:/run/secrets:ro
+      - ./data:/var/lib/upyard
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+Use Bash, Docker Compose and OpenSSL. On Linux, run this preparation command first. Alpine sets ownership for Upyard without host root privileges. On Docker Desktop for macOS or Windows, use a Linux filesystem (such as WSL2) if shared folders cannot preserve Unix ownership and permissions.
+
+```bash
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config secrets data; do test ! -L "$d"; done; umask 077 && mkdir -p config secrets data && chown 65532:65532 config secrets data && chmod 0700 config secrets data'
+```
+
+For a **new installation**, enter the Uptime Kuma HTTPS origin when prompted. You can repeat both steps after an interruption. The script skips existing files and stops if the store key is missing while data exists. For an existing deployment, back up the store key and data together and restore the matching key if needed. Never regenerate it.
+
+```bash
+(
+set +x
+set -eC -o pipefail
+helper() {
+  docker run --rm -i --user 65532:65532 --read-only --network none --security-opt no-new-privileges --cap-drop ALL -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 "$@"
+}
+helper sh -ec '
+  for dir in config secrets data; do test -w "$dir"; done
+  entries=$(ls -A data)
+  test -s secrets/store.key || test -z "$entries" || {
+    echo "Restore the original store key before continuing." >&2
+    exit 1
+  }
+' < /dev/null
+docker compose pull upyard
+umask 077
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/file"; rmdir "$tmp"' EXIT
+create() {
+  local path=$1
+  if helper test -e "$path" < /dev/null; then
+    helper test -s "$path" < /dev/null
+    return
+  fi
+  shift
+  "$@" > "$tmp/file"
+  test -s "$tmp/file"
+  helper sh -ec '
+    temp=$(mktemp "$1.tmp.XXXXXX")
+    trap '\''rm -f "$temp"'\'' EXIT
+    cat > "$temp"
+    chmod 0400 "$temp"
+    ln -T "$temp" "$1"
+  ' sh "$path" < "$tmp/file"
+  rm "$tmp/file"
+}
+password_hash() {
+  local pw
+  IFS= read -rs -p 'New dashboard password: ' pw
+  printf '\n' >&2
+  printf '%s\n' "${pw:?Missing password}" | docker compose run --rm -T upyard hash-password
+}
+kuma_key() {
+  local key
+  IFS= read -rs -p 'Uptime Kuma metrics API key: ' key
+  printf '\n' >&2
+  printf '%s\n' "${key:?Missing API key}"
+}
+create secrets/password.hash password_hash
+create secrets/store.key openssl rand -hex 32
+create secrets/kuma.key kuma_key
+write_config() {
+  local origin
+  IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
+  [[ $origin =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || return 1
+  cat <<JSON
+{
+  "listen_addr": "0.0.0.0:8080",
+  "auth": {
+    "mode": "password", "username": "admin",
+    "password_hash_file": "/run/secrets/password.hash",
+    "store_file": "/var/lib/upyard/auth/auth.json",
+    "store_key_file": "/run/secrets/store.key",
+    "cookie_secure": true
+  },
+  "audit": {"file": "/var/lib/upyard/audit/audit.log"},
+  "instances": [{
+    "name": "Demo", "url": "$origin",
+    "api_key_file": "/run/secrets/kuma.key"
+  }]
+}
+JSON
+}
+create config/config.json write_config
+docker compose up -d
+docker compose ps
+docker compose logs --tail 30 upyard
+)
+```
+
+Open <http://localhost:8080> and sign in as `admin`. Directory mounts let `docker compose run --rm upyard hash-password` work before any files exist. The pipeline adds `-T` to keep the hash separate from terminal output.
+
+The two-instance example requires a repository checkout. In a fresh checkout, copy `deploy/compose.example.yml` to the repository root as `compose.yml` beside `config.json` copied from `config.example.json`. Prepare its individual files first, including `secrets/prod-kuma.key` and `secrets/eu-kuma.key`, with UID/GID `65532:65532`, files `0400` and data directory `0700`. Replace `<DIGEST>` and run `docker compose up -d` there.
+
+#### Rotate a Compose secret
+
+From the Compose directory, run this in Bash with tracing off. For a legacy hash-only login, change `file=kuma.key` to `file=password.hash`. If you use `auth.store_file`, [reset the account](recovery.md#container-mount-permissions) instead. The script keeps the old file as `.bak` and stops if that backup already exists. Archive it privately before rotating again.
+
+```bash
+(
+set -e -o pipefail
+file=kuma.key
+IFS= read -rs -p "New value for $file: " value
+printf '\n'
+case "$file" in
+  password.hash) value=$(printf '%s\n' "${value:?}" | docker compose run --rm -T upyard hash-password) ;;
+  kuma.key) ;;
+  *) exit 1 ;;
+esac
+printf '%s\n' "${value:?}" | docker run --rm -i --user 65532:65532 --read-only --network none --security-opt no-new-privileges --cap-drop ALL -v "$PWD/secrets:/secrets" -w /secrets alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec '
+  test -f "$1" && test ! -L "$1" || exit 1
+  tmp=$(mktemp "$1.tmp.XXXXXX")
+  trap '\''rm -f "$tmp"'\'' EXIT
+  cat > "$tmp"
+  test -s "$tmp"
+  chmod 0400 "$tmp"
+  ln -T "$1" "$1.bak"
+  mv -f "$tmp" "$1"
+' sh "$file"
+docker compose up -d --force-recreate upyard
+)
+```
+
+### Editing the Uptime Kuma origin
+
+Before granting viewer access, set `"link_url": "https://status.example.com/kuma"` on each instance with a private polling origin. Instance and monitor links use this browser address, including the optional path. Upyard still polls `url`. If you omit [`link_url`](configuration.md), the dashboard and `/api/status` expose `url` to viewers.
+
+Stop Upyard. Back up the directories below and edit `config/config.json` as UID 65532 (for example `sudo -u '#65532' vi config/config.json` after temporarily setting file mode 0600). Preserve ownership, restore mode 0400, run `docker compose run --rm upyard check` and restart with `docker compose up -d`.
+
+### Docker to HTTP Uptime Kuma on port 3001
+
+For Uptime Kuma on the Docker host, add this under the Upyard service on Linux (Docker Desktop normally provides the name). Uptime Kuma must listen on an address reachable from the bridge. Restrict access with the host firewall.
+
+```yaml
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+```
+
+Use `"url": "http://host.docker.internal:3001", "allow_http": true` in the instance. For quick start pass `--add-host host.docker.internal:host-gateway` to both runs and supply that instance in `UPYARD_INSTANCES`.
+
+Alternatively create `docker network create monitoring`, attach an existing container with `docker network connect --alias kuma monitoring kuma-container`, and add this network to Compose (merge into the existing service).
+
+```yaml
+services:
+  upyard:
+    networks: [monitoring]
+networks:
+  monitoring:
+    external: true
+```
+
+Use `"url": "http://kuma:3001", "allow_http": true`. **Insecure HTTP** warns that anyone able to observe this hop can read the API key and metrics. Prefer HTTPS. The dashboard’s TLS proxy protects a different connection.
+
+### Backup and restore
+
+Stop writes first. Keep archives encrypted and offline. For the directory-based Compose example run these commands in the deployment directory.
+
+```bash
+docker compose stop
+(umask 077; set -C; sudo tar -cpf - config data secrets compose.yml > upyard-backup.tar)
+docker compose start
+```
+
+Restore a trusted archive into a new empty directory with `sudo tar --numeric-owner -xpf /path/to/upyard-backup.tar`, then run `docker compose up -d` there with the old deployment stopped. For the binary use the same tar procedure from `/` with `etc/upyard var/lib/upyard`, restoring on a fresh host with matching service UID and GID before starting the binary.
+
+For quick start save the Uptime Kuma settings and key separately in a secret manager. Archive the entire named volume including the marker, store key and auth store, then restore to a **new** volume using the same UID.
+
+```bash
+helper_image=alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1
+docker stop upyard
+(umask 077; set -C; docker run --rm --network none -v upyard-data:/v:ro "$helper_image" tar -C /v -cpf - . > quick.tar)
+docker start upyard
+
+# Restore when needed
+docker stop upyard
+docker run --rm -i --network none -v upyard-restored:/v "$helper_image" sh -ec 'test -z "$(ls -A /v)" && tar -C /v -xpf -' < quick.tar
+```
+
+Repeat the detached run with `upyard-restored:/quickstart`, a new container name and the saved environment. Verify login and `check --quick-start` before retiring the original.
+
+### Container Health Checks
+
+Because the distroless image does not include `curl`, `wget`, or a shell, Upyard provides a built-in `healthcheck` subcommand that sends `GET /healthz` over loopback to the port configured in `-config` / `UPYARD_CONFIG` (or `UPYARD_LISTEN_ADDR`, defaulting to `127.0.0.1:8080`) and exits `0` on `HTTP 200` or `1` otherwise:
+
+```yaml
+healthcheck:
+  test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 10s
+```
+
+### Container Hardening Flags Used in `deploy/compose.example.yml`
+
+- `read_only: true` — immutable root filesystem
+- `cap_drop: [ALL]` — drop all Linux capabilities
+- `security_opt: ["no-new-privileges:true"]` — block privilege escalation
+- `tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]` — bounded temporary storage
+- `ports: ["127.0.0.1:8080:8080"]` — loopback-only host bind (place behind a TLS reverse proxy for LAN/remote access)
+- Secret files mounted read-only under `/run/secrets/`
+- One writable bind mount (`./data` → `/var/lib/upyard`, mode `0700`, owned by UID `65532`) for the auth store and audit log; everything else stays read-only
+
+## Build from source
+
+Clone with `git clone --branch v0.1.0 https://github.com/mackiefamilyco/upyard.git` and run `cd upyard`. Save the directory-based `compose.yml` above in the repository root. Replace the Upyard `image:` line with the following block and use `docker compose build upyard` in place of `docker compose pull upyard` during setup.
+
+```yaml
+    build:
+      context: .
+      args:
+        VERSION: "0.1.0"
+```

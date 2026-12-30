@@ -1,0 +1,54 @@
+name: Container Security
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    name: Build container, Trivy scan, and SPDX SBOM
+    # Docker jobs always run on GitHub-hosted runners.
+    # Note: If GitHub-hosted minutes are exhausted, this job may queue/fail until
+    # minutes reset; see docs/ci.md.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build container image (local only, never pushed)
+        run: docker build --tag upyard:ci-scan .
+
+      - name: Scan container image with Trivy (HIGH, CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: "upyard:ci-scan"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: false
+          vuln-type: "os,library"
+          severity: "HIGH,CRITICAL"
+
+      - name: Generate SPDX JSON SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: "upyard:ci-scan"
+          format: "spdx-json"
+          upload-release-assets: false
+          output-file: "upyard.spdx.json"
+
+      - name: Upload SPDX SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upyard-sbom-spdx
+          path: upyard.spdx.json
+          retention-days: 30
+      # Release-tag cosign signing (only when an image is pushed by digest)
+      # lives in .github/workflows/release.yml.

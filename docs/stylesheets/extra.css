@@ -1,0 +1,134 @@
+/* Upyard docs. Tokens reused from steadyharden.com assets/upyard/theme.css. */
+[data-md-color-scheme="default"] {
+  --slate:#f4f7f8; --slate-2:#ffffff; --slate-3:#e6edf1;
+  --steel:#4f5f6d; --steel-l:#2f3d49; --teal:#15695f; --teal-l:#11584f; --off:#121a22;
+  --bg:var(--slate); --fg:#1f2a33; --muted:#4a5b68; --accent:var(--teal); --accent-fg:#ffffff;
+  --card:var(--slate-2); --line:#cfd9e0;
+  --hw-header-bg:#ffffff; --hw-footer-bg:#e8eef1; --hw-inset-bg:#eef3f5;
+  --hw-input-border:#6b7c8a; --hw-tint:rgba(21,105,95,.10);
+  --hw-status-degraded:#8a6400; --hw-status-outage:#a33a2c; --hw-status-maintenance:#2b6090;
+  color-scheme:light;
+}
+[data-md-color-scheme="slate"] {
+  --slate:#121a22; --slate-2:#1b2530; --slate-3:#243140;
+  --steel:#8696a5; --steel-l:#cdd6de; --teal:#3fb6a8; --teal-l:#6fd3c6; --off:#eef2f5;
+  --bg:var(--slate); --fg:#dfe6ec; --muted:#a3b1bd; --accent:var(--teal); --accent-fg:#0b1013;
+  --card:var(--slate-2); --line:#2c3a48;
+  --hw-header-bg:#0d1319; --hw-footer-bg:#0b1116; --hw-inset-bg:#0b1116;
+  --hw-input-border:#637484; --hw-tint:rgba(63,182,168,.12);
+  --hw-status-degraded:#e0b341; --hw-status-outage:#e2705f; --hw-status-maintenance:#6fa8dc;
+  color-scheme:dark;
+}
+
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: var(--accent);
+  --md-primary-fg-color--light: var(--teal-l);
+  --md-primary-fg-color--dark: var(--teal-l);
+  --md-primary-bg-color: var(--accent-fg);
+  --md-primary-bg-color--light: var(--accent-fg);
+  --md-accent-fg-color: var(--teal-l);
+  --md-accent-fg-color--transparent: var(--hw-tint);
+  --md-accent-bg-color: var(--accent-fg);
+  --md-accent-bg-color--light: var(--accent-fg);
+  --md-typeset-color: var(--fg);
+  --md-typeset-a-color: var(--teal-l);
+  --md-typeset-a-color--light: var(--accent);
+  --md-typeset-table-color: var(--line);
+  --md-typeset-table-color--light: var(--hw-tint);
+  --md-default-fg-color: var(--fg);
+  --md-default-fg-color--light: var(--muted);
+  --md-default-fg-color--lighter: var(--muted);
+  --md-default-fg-color--lightest: var(--line);
+  --md-default-bg-color: var(--bg);
+  --md-default-bg-color--light: var(--card);
+  --md-default-bg-color--lighter: var(--slate-3);
+  --md-default-bg-color--lightest: var(--hw-tint);
+  --md-header-bg-color: var(--hw-header-bg);
+  --md-header-fg-color: var(--off);
+  --md-header-fg-color--light: var(--muted);
+  --md-header-fg-color--lighter: var(--muted);
+  --md-header-fg-color--lightest: var(--hw-tint);
+  --md-header-shadow: 0 1px 0 var(--line);
+  --md-code-fg-color: var(--fg);
+  --md-code-bg-color: var(--hw-inset-bg);
+  --md-code-bg-color--light: var(--hw-inset-bg);
+  --md-code-bg-color--lighter: var(--hw-tint);
+  --md-code-hl-color: var(--accent);
+  --md-code-hl-color--light: var(--hw-tint);
+  --md-admonition-fg-color: var(--fg);
+  --md-admonition-bg-color: var(--card);
+  --md-footer-fg-color: var(--fg);
+  --md-footer-fg-color--light: var(--muted);
+  --md-footer-fg-color--lighter: var(--muted);
+  --md-footer-bg-color: var(--hw-footer-bg);
+  --md-footer-bg-color--dark: var(--hw-footer-bg);
+  --md-typeset-mark-color: var(--hw-tint);
+  --md-typeset-kbd-color: var(--card);
+  --md-typeset-kbd-accent-color: var(--fg);
+  --md-typeset-kbd-border-color: var(--hw-input-border);
+  --md-text-font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --md-code-font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+body { background-color: var(--bg); }
+.md-header { border-bottom: 1px solid var(--line); box-shadow: none; }
+.md-header__button.md-logo img { width: 1.4rem; height: 1.4rem; }
+.md-header .upyard-logo-dark { display: none; }
+[data-md-color-scheme="slate"] .md-header .upyard-logo-dark { display: block; }
+[data-md-color-scheme="slate"] .md-header .upyard-logo-light { display: none; }
+.md-header__topic:first-child, .md-ellipsis.md-header__title { font-weight: 700; }
+.md-tabs { background-color: var(--hw-header-bg); }
+.md-typeset h1, .md-typeset h2, .md-typeset h3, .md-typeset h4 { color: var(--off); letter-spacing: -.015em; }
+.md-typeset h1 { border-bottom: 2px solid var(--teal); padding-bottom: .4rem; }
+.md-typeset a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .15em; }
+.md-typeset a:hover, .md-typeset a:focus-visible { color: var(--accent); }
+.md-nav__link--active { color: var(--teal-l); font-weight: 600; }
+.md-typeset code { overflow-wrap: anywhere; }
+.md-typeset pre > code { overflow-wrap: normal; }
+.md-typeset pre { border: 1px solid var(--line); border-radius: .3rem; }
+.md-typeset .admonition, .md-typeset details { border-radius: .3rem; }
+.md-typeset :focus-visible, .md-header :focus-visible, .md-footer a:focus-visible, .md-nav a:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.md-search__form { background-color: var(--slate-3); }
+.md-search__input, .md-search__input::placeholder { color: var(--muted); }
+.md-search__form:hover { background-color: var(--slate-3); }
+.md-search--active .md-search__form { background-color: var(--card); }
+.md-search--active .md-search__input { color: var(--fg); }
+.md-typeset mark { color: var(--fg); background: var(--hw-tint); }
+
+.md-footer { border-top: 1px solid var(--line); }
+.md-footer-meta { background-color: var(--hw-footer-bg); }
+.md-footer-meta__inner { flex-wrap: wrap; }
+.upyard-docs-footer { width: 100%; padding: .8rem 0 .2rem; font-size: .68rem; line-height: 1.6; color: var(--muted); }
+.upyard-docs-footer p { margin: .3rem 0; }
+.upyard-docs-footer a { color: var(--teal-l); text-decoration: underline; text-underline-offset: .15em; overflow-wrap: anywhere; }
+.md-footer-meta a { color: var(--teal-l); }
+
+/* Material's header uses the primary colors directly. */
+.md-header, .md-tabs { background-color: var(--hw-header-bg); color: var(--off); }
+.md-header__source a { color: var(--off); }
+.md-header__button.md-logo { display: inline-flex; align-items: center; }
+.md-header__button.md-logo img { width: 1.5rem; height: 1.5rem; }
+.md-header__button.md-logo img.upyard-logo-dark { display: none; }
+[data-md-color-scheme="slate"] .md-header__button.md-logo img.upyard-logo-dark { display: block; }
+[data-md-color-scheme="slate"] .md-header__button.md-logo img.upyard-logo-light { display: none; }
+@media (min-width: 60em) {
+  .md-search:not([data-md-toggle]) .md-search__form,
+  .md-header .md-search__form { background-color: var(--slate-3); color: var(--fg); border: 1px solid var(--hw-input-border); }
+  [data-md-toggle=search]:checked ~ .md-header .md-search__form { background-color: var(--card); }
+  .md-search__icon { color: var(--muted); }
+}
+.md-typeset .admonition.note, .md-typeset details.note { border-color: var(--accent); }
+.md-typeset .note > .admonition-title, .md-typeset .note > summary { background-color: var(--hw-tint); border-color: var(--accent); }
+.md-typeset .note > .admonition-title::before { background-color: var(--accent); }
+.md-footer-meta .md-copyright { color: var(--muted); }
+[data-md-color-scheme="default"] {
+  --md-code-hl-number-color: #b02020;
+  --md-code-hl-special-color: #a3124a;
+  --md-code-hl-function-color: #862e91;
+  --md-code-hl-constant-color: #553fa8;
+  --md-code-hl-keyword-color: #2855a8;
+  --md-code-hl-string-color: #156536;
+}

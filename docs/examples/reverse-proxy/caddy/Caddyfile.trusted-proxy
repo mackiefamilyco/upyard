@@ -1,0 +1,19 @@
+upyard.example.com {
+	# HSTS: keep commented out until HTTPS works for this domain AND every
+	# subdomain you plan to serve. Enabling too early can lock users out.
+	# header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	basic_auth {
+		# Replace with the output of `caddy hash-password`
+		admin $2a$14$REPLACE_WITH_CADDY_HASH_PASSWORD_OUTPUT
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Caddy sets X-Forwarded-Proto and X-Forwarded-For automatically.
+
+		# Strip any client-supplied Remote-User header first, then set it to
+		# the user authenticated by this proxy so clients cannot spoof it.
+		header_up -Remote-User
+		header_up Remote-User {http.auth.user.id}
+	}
+}

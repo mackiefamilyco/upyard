@@ -1,0 +1,245 @@
+{{define "content"}}
+<div class="page-header">
+  <h1 class="page-title">Account &amp; Security</h1>
+  <div class="meta-bar">
+    <span>Signed in as <strong>{{.Username}}</strong></span>
+  </div>
+</div>
+
+{{- if .StatusMessage}}
+<div class="notice tone-ok" role="status">{{.StatusMessage}}</div>
+{{- end}}
+
+{{- if .ReauthActive}}
+<div class="notice tone-ok" role="status">Recent re-authentication verified. You can manage passkeys and recovery codes for the next few minutes without re-entering credentials.</div>
+{{- else if and .PasskeysEnabled (gt (len .Passkeys) 0)}}
+<section class="panel section" aria-labelledby="reauth-heading">
+  <h2 id="reauth-heading" class="section-title">Step-Up Re-Authentication</h2>
+  <p class="lead">Adding or removing passkeys and regenerating recovery codes require re-authentication (your current password, a current TOTP code, or a fresh passkey verification).</p>
+  <div id="passkey-reauth-section" data-csrf-token="{{.CSRFToken}}" data-reverse-proxy-url="{{.ReverseProxyURL}}">
+    <div id="passkey-reauth-status" class="notice tone-crit" role="alert" hidden></div>
+    <button type="button" id="passkey-reauth-btn" class="btn">Verify with existing passkey</button>
+  </div>
+</section>
+{{- end}}
+
+<section class="panel section" aria-labelledby="totp-heading">
+  <div class="section-head-row">
+    <h2 id="totp-heading" class="section-title">Two-Factor Authentication (TOTP)</h2>
+    {{- if .TOTP.Enabled}}
+    <span class="badge tone-ok">Enabled</span>
+    {{- else}}
+    <span class="badge tone-neutral">Disabled</span>
+    {{- end}}
+  </div>
+
+  {{- if .TOTP.ErrorMessage}}
+  <div class="notice tone-crit" role="alert">{{.TOTP.ErrorMessage}}</div>
+  {{- end}}
+
+  {{- if .TOTP.OneTimeRecoveryCodes}}
+  <div class="notice tone-warn" role="alert" aria-labelledby="recovery-codes-once-heading">
+    <h3 id="recovery-codes-once-heading" class="recovery-heading">Save your one-time recovery codes now</h3>
+    <p class="notice-text">These recovery codes are shown <strong>once</strong> and are stored only as cryptographic hashes. Store them in a password manager or offline safe. Each code can be used once if you lose your authenticator app.</p>
+    <ul class="recovery-code-grid" aria-label="One-time recovery codes">
+      {{- range .TOTP.OneTimeRecoveryCodes}}
+      <li class="recovery-code-item"><code class="mono">{{.}}</code></li>
+      {{- end}}
+    </ul>
+  </div>
+  {{- end}}
+
+  {{- if not .TOTP.CanEnable}}
+  {{- if not .TOTP.StoreConfigured}}
+  <p class="lead">Two-factor authentication requires <code>auth.store_file</code> and <code>auth.store_key_file</code> in your Upyard configuration.</p>
+  <p>Configure <code>auth.store_file</code> (mode <code>0600</code>) and a separate 32-byte <code>auth.store_key_file</code> (mode <code>0600</code>) outside the auth store so TOTP secrets are encrypted at rest with AES-256-GCM.</p>
+  {{- else}}
+  <p class="lead">Two-factor authentication requires <code>auth.store_key_file</code> so TOTP secrets are encrypted at rest.</p>
+  <p>Configure a 32-byte key file via <code>auth.store_key_file</code> (mode <code>0600</code>, stored outside <code>auth.store_file</code>) to enable TOTP 2FA. Plaintext TOTP secret storage is disabled.</p>
+  {{- end}}
+  {{- else if .TOTP.Enabled}}
+  <p class="lead">Password sign-in requires a 6-digit code from your authenticator app or a one-time recovery code.</p>
+  <div class="totp-meta">
+    {{- if .TOTP.EnabledAtDisplay}}
+    <span>Enabled: <time datetime="{{.TOTP.EnabledAtTitle}}" title="{{.TOTP.EnabledAtTitle}}">{{.TOTP.EnabledAtDisplay}}</time></span>
+    {{- end}}
+    <span>Recovery codes remaining: <strong>{{.TOTP.RemainingCodes}}</strong></span>
+    <span>Secret storage: Encrypted at rest (AES-256-GCM via <code>auth.store_key_file</code>)</span>
+  </div>
+
+  <div class="totp-manage-block">
+    <h3 class="subsection-title">Recovery Codes</h3>
+    <p class="totp-help">Regenerating creates 10 new recovery codes and immediately invalidates all previous recovery codes. Re-authentication is required (current password, a current 6-digit authenticator code, or a recent passkey verification).</p>
+    <form class="totp-form" method="post" action="/account/2fa/recovery/regenerate">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{- if not .ReauthActive}}
+      <div class="form-group">
+        <label class="form-label" for="regen-password">Current password</label>
+        <input class="form-input" id="regen-password" name="password" type="password" autocomplete="current-password">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="regen-totp-code">Or current 6-digit authenticator code</label>
+        <input class="form-input mono-input" id="regen-totp-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+      </div>
+      {{- end}}
+      <div class="form-actions">
+        <button type="submit" class="btn">Regenerate recovery codes</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="totp-manage-block">
+    <h3 class="subsection-title">Disable Two-Factor Authentication</h3>
+    <p class="totp-help">Enter <strong>both</strong> your current password <strong>and</strong> a current 6-digit authenticator code or recovery code to disable TOTP 2FA and revoke all recovery codes.</p>
+    <form class="totp-form" method="post" action="/account/2fa/disable">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <div class="form-group">
+        <label class="form-label" for="disable-totp-password">Current password (required)</label>
+        <input class="form-input" id="disable-totp-password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="disable-totp-code">Current 6-digit authenticator code or recovery code (required)</label>
+        <input class="form-input mono-input" id="disable-totp-code" name="code" type="text" inputmode="text" autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX-XXXX-XXXX" required>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-danger">Disable 2FA</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="notice tone-note">
+    <strong>Lost your authenticator device?</strong> Sign in with one of your saved recovery codes, or have an operator run <code>upyard admin disable-2fa --user {{.Username}}</code> locally.
+  </div>
+  {{- else if .TOTP.PendingActive}}
+  <p class="lead">Scan the QR code below with your authenticator app (or enter the setup key manually), then enter a 6-digit code to confirm.</p>
+
+  <div class="totp-enroll-layout">
+    <div class="totp-qr-wrap">
+      <img class="totp-qr-img" src="/account/2fa/qr.svg" alt="QR code for setting up authenticator app" width="240" height="240">
+    </div>
+    <div class="totp-manual-wrap">
+      <h3 class="subsection-title totp-manual-title">Manual entry key</h3>
+      <p class="totp-secret-box"><code class="mono">{{.TOTP.PendingSecretDisplay}}</code></p>
+      <dl class="totp-params">
+        <dt>Account</dt>
+        <dd>{{.Username}}</dd>
+        <dt>Issuer</dt>
+        <dd>{{.TOTP.PendingIssuer}}</dd>
+        <dt>Type</dt>
+        <dd>TOTP (SHA-1, 6 digits, 30s)</dd>
+      </dl>
+    </div>
+  </div>
+
+  <form class="totp-form" method="post" action="/account/2fa/confirm">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group">
+      <label class="form-label" for="confirm-totp-code">6-digit code from authenticator app</label>
+      <input class="form-input mono-input" id="confirm-totp-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Confirm and enable 2FA</button>
+    </div>
+  </form>
+
+  <form class="secondary-action-form totp-form" method="post" action="/account/2fa/cancel">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button type="submit" class="btn">Cancel setup</button>
+  </form>
+  {{- else}}
+  <p class="lead">Add an authenticator app (TOTP, RFC 6238) as a second factor when signing in with your password.</p>
+  <form method="post" action="/account/2fa/enroll">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Set up two-factor authentication</button>
+    </div>
+  </form>
+  {{- end}}
+</section>
+
+<section class="panel section" aria-labelledby="passkeys-heading">
+  <h2 id="passkeys-heading" class="section-title">Passkeys (WebAuthn)</h2>
+
+  {{- if not .PasskeysEnabled}}
+  <p class="lead">Passkeys are currently disabled in server configuration.</p>
+  <p>To enable passkeys, configure <code>auth.store_file</code> and <code>auth.passkeys.enabled: true</code>. Set <code>public_url</code> (or explicit <code>auth.passkeys.rp_id</code> and <code>auth.passkeys.rp_origins</code>) for HTTPS domains; without explicit RP config, passkeys work only on localhost (<code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>).</p>
+  {{- else}}
+  <p class="lead">Sign in quickly and securely using a hardware security key or device passkey (Touch ID, Face ID, Windows Hello, or password manager). Passkey sign-in requires user verification (biometrics or PIN) and completes multi-factor login directly.</p>
+
+  {{- if .PasskeyWarning}}
+  <div class="notice tone-warn" role="alert">
+    <p class="notice-text">{{.PasskeyWarning}}</p>
+    <p class="notice-link-row"><a href="{{.ReverseProxyURL}}" target="_blank" rel="noopener noreferrer">Open docs/reverse-proxy.md</a></p>
+  </div>
+  {{- end}}
+
+  <div id="passkey-status" class="notice tone-crit" role="alert" hidden></div>
+
+  <div id="passkey-register-section" data-csrf-token="{{.CSRFToken}}" data-reverse-proxy-url="{{.ReverseProxyURL}}">
+    <form id="passkey-register-form" class="passkey-register-form">
+      <div class="form-group">
+        <label class="form-label" for="passkey-name">Passkey name</label>
+        <input class="form-input" id="passkey-name" name="name" type="text" maxlength="64" placeholder="e.g. Laptop Touch ID or YubiKey 5" autocomplete="off">
+      </div>
+      {{- if not .ReauthActive}}
+      <div class="form-group">
+        <label class="form-label" for="passkey-reauth-password">Current password (for re-authentication)</label>
+        <input class="form-input" id="passkey-reauth-password" name="password" type="password" autocomplete="current-password">
+      </div>
+      {{- if .TOTP.Enabled}}
+      <div class="form-group">
+        <label class="form-label" for="passkey-reauth-totp">Or current 6-digit authenticator code</label>
+        <input class="form-input mono-input" id="passkey-reauth-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+      </div>
+      {{- end}}
+      {{- end}}
+      <div class="form-actions">
+        <button type="submit" id="passkey-register-btn" class="btn btn-primary"{{if .PasskeyWarning}} disabled{{end}}>Add passkey</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="passkey-list-wrap">
+    <h3 class="subsection-title">Registered Passkeys</h3>
+    {{- if not .Passkeys}}
+    <p class="empty-inline">No passkeys registered for this account yet.</p>
+    {{- else}}
+    <ul class="passkey-list">
+      {{- range .Passkeys}}
+      <li class="passkey-item">
+        <div class="passkey-info">
+          <strong class="passkey-name">{{.Name}}</strong>
+          <div class="passkey-meta">
+            <span>Added: <time datetime="{{.CreatedAtTitle}}" title="{{.CreatedAtTitle}}">{{.CreatedAtDisplay}}</time></span>
+            {{- if .LastUsedAtDisplay}}
+            <span>Last used: <time datetime="{{.LastUsedAtTitle}}" title="{{.LastUsedAtTitle}}">{{.LastUsedAtDisplay}}</time></span>
+            {{- end}}
+          </div>
+        </div>
+        <div class="passkey-actions">
+          <form method="post" action="/account/passkeys/remove">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="credential_id" value="{{.ID}}">
+            {{- if not $.ReauthActive}}
+            <input class="form-input" name="password" type="password" placeholder="Current password" aria-label="Current password to remove {{.Name}}" autocomplete="current-password">
+            {{- if $.TOTP.Enabled}}
+            <input class="form-input mono-input" name="totp_code" type="text" inputmode="numeric" placeholder="Or 6-digit TOTP" aria-label="Or 6-digit authenticator code to remove {{.Name}}" autocomplete="one-time-code">
+            {{- end}}
+            {{- end}}
+            <button type="submit" class="btn btn-danger" aria-label="Remove passkey {{.Name}}">Remove</button>
+          </form>
+        </div>
+      </li>
+      {{- end}}
+    </ul>
+    {{- end}}
+  </div>
+
+  <div class="notice tone-note">
+    <strong>Lost your passkey?</strong> Remove all passkeys locally with <code>upyard admin remove-passkeys --user {{.Username}}</code>, then sign in with your password and register a new passkey.
+  </div>
+  {{- end}}
+</section>
+
+{{template "productInfo" .}}
+{{end}}

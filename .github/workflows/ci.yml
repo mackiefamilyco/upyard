@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Build, test, lint, and static security checks
+    # All CI jobs run on GitHub-hosted runners (see docs/ci.md).
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for gitleaks)
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: true
+
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "${unformatted}" ]; then
+            echo "Files need gofmt:" >&2
+            echo "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: Build binary
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=${VERSION}" -o /tmp/upyard ./cmd/upyard
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Test dashboard refresh and notifications
+        run: node scripts/dashboard.test.cjs
+
+      - name: Run unit tests with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Install and run golangci-lint
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      - name: Install and run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+      - name: Install verified gitleaks and scan full git history
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          ARCH="$(uname -m)"
+          case "${ARCH}" in
+            x86_64)
+              TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+              EXPECTED_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+              ;;
+            aarch64|arm64)
+              TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
+              EXPECTED_SHA256="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+              ;;
+            *)
+              echo "Unsupported architecture: ${ARCH}" >&2
+              exit 1
+              ;;
+          esac
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${TARBALL}" -o "${TMPDIR}/${TARBALL}"
+          echo "${EXPECTED_SHA256}  ${TMPDIR}/${TARBALL}" | sha256sum -c -
+          tar -xzf "${TMPDIR}/${TARBALL}" -C "${TMPDIR}" gitleaks
+          "${TMPDIR}/gitleaks" detect --source . --verbose --redact
+
+      - name: Run forbidden-strings check
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          # Never expose the private list to pull_request workflows.
+          FORBIDDEN_STRINGS_CONTENT: ${{ github.event_name != 'pull_request' && secrets.FORBIDDEN_STRINGS || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "${FORBIDDEN_STRINGS_CONTENT:-}" ]; then
+            EXTRA_FILE="$(mktemp)"
+            trap 'rm -f "${EXTRA_FILE}"' EXIT
+            chmod 600 "${EXTRA_FILE}"
+            printf '%s\n' "${FORBIDDEN_STRINGS_CONTENT}" > "${EXTRA_FILE}"
+            export FORBIDDEN_STRINGS_EXTRA="${EXTRA_FILE}"
+          else
+            echo "::warning:: private forbidden-strings list skipped (secret unset or pull request); running generic checks only"
+          fi
+          status=0
+          ./scripts/forbidden-strings.sh || status=1
+          ./scripts/forbidden-strings.sh --history || status=1
+          exit "$status"

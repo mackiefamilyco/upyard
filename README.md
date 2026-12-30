@@ -1,0 +1,306 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/lockup-horizontal.svg">
+    <img alt="Upyard by SteadyHarden" src="assets/brand/lockup-horizontal.svg" width="480">
+  </picture>
+</p>
+
+<p align="center"><strong>A central dashboard for Uptime Kuma</strong></p>
+
+<p align="center">Free, open-source, self-hosted and read-only.</p>
+
+Upyard sends no telemetry; it stores your data only on your server, and returns it only to your browsers and any MCP clients you connect.
+
+Project homepage: <https://steadyharden.com/upyard/>
+
+Upyard combines multiple [Uptime Kuma](https://github.com/louislam/uptime-kuma) instances into one **read-only** dashboard and optional read-only MCP server by polling each instance's Prometheus `/metrics` endpoint with an API key.
+
+## Features
+
+- **Guided first run**: `upyard init` interactively writes a validated configuration plus a private auth store, store key, and per-instance API key files (mode `0600`), refuses to overwrite anything existing, and finishes by running `upyard check`. Answers can also be piped on stdin for scripted setups.
+- **Upgrade awareness with no telemetry**: a "Check for updates" link sits next to the footer version and on About. Opt in with `update_check: true` (off by default) to check the public GitHub releases API at most once per 24 hours; signed-in admins see a dismissible banner when a newer stable release exists. After an upgrade, each user sees a dismissible "What's new" panel compiled from the embedded changelog, with the dismissal stored per user in the auth store and the notes kept reachable from About.
+- **Down only** and instance filters, global tab count and optional desktop notifications.
+- Per-instance connection diagnostics and last check age. Run `upyard check -config config.json` to check all instances once.
+
+- **Single self-contained binary**: Embedded `html/template` pages, CSS, vanilla JS, and brand icons (`go:embed`). Zero external CDNs, fonts, scripts, analytics, or telemetry.
+- **Down-first multi-instance dashboard**: Summary counts (`down`, `pending`, `unknown`, `maintenance`, `up`, plus reachable/unreachable instances), down-first monitor ordering, per-instance filter (`?instance=<name>`), and last check ages.
+- **Fail-safe status reporting**: Unreachable or stale (`> 3 * poll_interval`) instances are shown as `unreachable` and all of their monitors as `unknown` with stale response times and certificate expiry suppressed (`—`), never `up`.
+- **Responsive & accessible UI**: Mobile-first layout (cards below `68rem`, table at `68rem` and wider), large labeled controls, visible `:focus-visible` outlines, pre-paint light/dark theme initialization following `prefers-color-scheme` with an accessible toggle, and text status badges.
+- **UTC everywhere**: Times are stored and compared in UTC, logs use RFC 3339 UTC with a trailing `Z`, and every dashboard or account timestamp carries a `UTC` zone label with the exact instant on hover.
+- **Read-only MCP server**: Built into the same binary (`upyard mcp` over stdio by default, plus optional bearer-authenticated `/mcp` over HTTP with Host/Origin allowlists, failed-auth throttling, and fail-closed TLS on non-loopback dedicated listeners).
+- **Fail-closed authentication**: Binds `127.0.0.1:8080` by default and refuses to start on any non-loopback address unless `password` or `trusted_proxy` authentication is configured.
+- **Hardened by default**: Strict CSP (`default-src 'none'`, no inline scripts or styles), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cache-Control: no-store` on dynamic HTML/JSON/API/auth/MCP routes (`public, max-age=3600` on static assets), URL/secret redaction, and minimal distroless non-root container image.
+
+## Screenshots
+
+Captured against demo instances (`*.example.com`, `*.example.org`, `*.example.net`).
+
+**Dashboard — desktop**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png">
+  <img alt="Upyard dashboard, desktop: an optional desktop-notifications toggle, summary counts (3 down, 1 pending, 0 unknown, 1 maintenance, 10 up, 4 of 4 instances reachable), a certificates-expiring-soon panel, four demo instance cards with OK badges and last-checked ages paired with the absolute UTC time (the Edge card flagged TLS not verified), display-option buttons for the compact layout and collapsible per-instance monitor groups, and a down-first monitor table with heartbeat bars, status, type, response time, certificate expiry, target URLs and tags. Linked instance and monitor names open Uptime Kuma in a new tab." src="docs/screenshots/dashboard-light.png">
+</picture>
+
+**Certificate warnings — desktop**
+
+<img alt="Certificate expiry panel on the Upyard dashboard, light theme: a 'Certificates expiring within 14 days or overdue' strip listing the demo monitors Office Portal (0 d), Office Mail (5 d) and Home NAS (9 d)." src="docs/screenshots/certificates-light.png">
+
+**Wall view — desktop (dark)**
+
+<img alt="Upyard wall view at /?view=wall, dark theme: summary counts, instance health cards and large per-monitor status cards with heartbeat bars for the demo instances, each tile keeping its status badge on a separate line below the monitor name, without navigation, filters or footer, for kiosk or always-on displays." src="docs/screenshots/wall-dark.png">
+
+**Dashboard — mobile (375 px)**
+
+<img alt="Upyard dashboard on a 375 px mobile viewport, light theme: a desktop-notifications toggle, stacked summary cards, a certificates-expiring-soon panel, demo instance cards with OK badges and last-checked ages paired with the absolute UTC time, display-option buttons, and per-monitor cards with status badges, heartbeat bars, response times, certificate expiry and targets." src="docs/screenshots/dashboard-mobile.png" width="375">
+
+**Down only filter — desktop**
+
+<img alt="Upyard dashboard with the Down only filter active, light theme: the notifications toggle, summary counts and instance health stay visible while the monitor table lists only the three down monitors." src="docs/screenshots/dashboard-down-light.png">
+
+## Quick Start
+
+> **Putting Upyard online?** Do not expose port `8080` directly to the internet — see the beginner-friendly **[Reverse Proxy Guide](docs/reverse-proxy.md)** for copy-paste **Caddy**, **Traefik**, and **nginx + certbot** setups (plus WireGuard/Tailscale and Cloudflare Access alternatives).
+
+### Option 1: Plain Binary
+
+Follow the [binary installation guide](docs/install.md#option-1-build-and-run-the-binary) for the service user, local files and loopback listener. The fastest path is the interactive wizard (it also works inside the container image — see Option 2): it asks for each Uptime Kuma instance (URL, API key with hidden input, optional `link_url`, and TLS preferences in the order `ca_file`, `tls_fingerprint_sha256`, last-resort `tls_skip_verify`), then the admin username and password (stored only as an Argon2id hash), writes every file next to the config with mode `0600`, refuses to overwrite an existing config, auth store or store key, validates the result with the same loader `serve` uses, and ends with a connection check. Before writing anything it also verifies the data directory: it must be a real directory (no symlinks) owned by the running user with mode `0700` — a missing directory is created that way, and an unsafe existing one stops the setup with instructions to fix it (nothing is modified or deleted). Run it as the service user so file ownership stays private, and point `-config` at a dedicated private directory — without `-config` (or `UPYARD_CONFIG`) the wizard targets `./config.json` in the current directory, and its safety checks then judge that directory; `-config ./upyard-data/config.json` gives the wizard its own directory, created `0700` when missing:
+
+```bash
+sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
+```
+
+For scripted (non-interactive) setup, pipe the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed:
+
+```bash
+# Feed answers through sudo's stdin; the wizard never reads secrets from argv.
+sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json <<'EOF'
+0.0.0.0:8080
+yes
+no
+Demo
+https://kuma.example.com
+
+kuma-api-key-from-your-secret-manager
+
+
+
+no
+no
+admin
+admin-password-from-your-secret-manager
+admin-password-from-your-secret-manager
+EOF
+```
+
+The wizard stops without changing anything when a file already exists or an answer is invalid, and it removes every file it created when validation or the connection check setup fails.
+
+### Option 2: Docker / Docker Compose
+
+#### Local Docker quick start
+
+The [release workflow](docs/ci.md) scans both platforms and extracts both binaries and both SPDX SBOMs from one OCI archive. Cosign attaches separate amd64 and arm64 SPDX SBOM attestations to the signed index digest. The signed Linux amd64 and arm64 image is planned for Saturday, January 2, 2027, alongside the public v0.1.0 release. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
+
+Create a metrics API key in Uptime Kuma under **Settings → API Keys**. In Bash, replace the digest and enter an HTTPS origin without a trailing slash. The first command runs interactively. Enter and confirm the dashboard password, wait for startup, then press Ctrl-C once to stop the foreground server. If Docker reports an interrupt (130), the script checks the initialization marker before restarting detached. The final check tests Uptime Kuma connectivity using the container environment while Upyard holds the volume lock.
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+(
+set +x
+IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
+[[ $origin =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || exit 1
+IFS= read -rs -p 'Uptime Kuma metrics API key: ' KUMA_KEY
+printf '\n'
+test -n "$KUMA_KEY" || exit 1
+export KUMA_KEY
+export UPYARD_INSTANCES="[{\"name\":\"Demo\",\"url\":\"$origin\",\"api_key_env\":\"KUMA_KEY\"}]"
+# Upyard stores, compares and logs times in UTC; the container defaults to UTC.
+# Add -e TZ=Europe/Berlin to the options below only to change the container clock, not log timestamps.
+opts=(--read-only --cap-drop ALL --security-opt no-new-privileges
+      -p 127.0.0.1:8080:8080 -v upyard-data:/quickstart -e KUMA_KEY -e UPYARD_INSTANCES)
+docker run --rm -it "${opts[@]}" "$IMAGE" serve --quick-start || {
+  [[ $? == 130 ]] || exit 1
+  docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
+    --user 65532:65532 -v upyard-data:/quickstart:ro \
+    alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 test -s /quickstart/data/ready || exit 1
+}
+docker run -d --restart unless-stopped --name upyard "${opts[@]}" "$IMAGE" serve --quick-start || exit 1
+docker ps --filter name=upyard
+docker logs --tail 30 upyard
+docker exec upyard /usr/local/bin/upyard check --quick-start
+)
+```
+
+Open <http://localhost:8080> as `admin`. Docker administrators can inspect environment variables. Use Compose for mounted secrets. The volume retains credentials across restarts. If interrupted before entering the password, repeat initialization. If initialization partially wrote files, restore the complete volume from a private backup. Never delete individual files. Use `docker start upyard` after a normal stop. See [lost passkey, 2FA and password recovery](docs/recovery.md#quick-start-volumes) and [backups](docs/install.md#backup-and-restore).
+
+For a configured deployment you can also run the interactive wizard inside the container. It writes `config.json`, `auth.json`, `store.key`, and `kuma-1.key` (all mode `0600`) into a directory you mount, refusing to touch existing files; enter `0.0.0.0:8080` as the listen address when asked. The wizard only writes into a real directory owned by `65532:65532` with mode `0700` — prepare `config` with the same helper as in [Compose setup](docs/install.md#configured-deployment) (it refuses a symlinked `config` and adjusts only the directory itself, never recursively, so an existing deployment's files are untouched) and run:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
+```
+
+Then mount the same directory read-only at `/etc/upyard` for `serve` (the generated config references its sibling files relatively):
+
+```yaml
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - ./config:/etc/upyard:ro
+```
+
+For a standalone password hash, pipe one password line from a secret manager into this command and redirect the result to a private file.
+
+```bash
+docker run --rm -i "$IMAGE" hash-password
+```
+
+Open `/?view=wall` for large, down-first tiles without navigation. Each tile shows its status on a separate line below the monitor name. Wall mode uses the same login, filters and refresh interval. Pause updates to read a snapshot, then resume to fetch fresh data. On the regular dashboard, toggle **Compact** or collapse monitors by instance. Your browser remembers these choices across filters and refreshes.
+
+Heartbeat bars show up to 60 samples, oldest first. Tall bars mean up and shorter bars indicate other states. The count gives the exact number up. Unreachable or stale instances show no bars or certificate warnings. The expiry list respects the instance filter and includes overdue certificates even with **Down only** selected.
+
+**Down only** keeps instance health and totals visible. Bookmark `/?status=down&instance=Demo`. Desktop alerts show the monitor name and its new status. Notifications are off by default and work only while the dashboard tab is open. Use HTTPS or localhost. The browser saves your choice locally. All instances contribute to the tab count and alerts even when filtered. Monitor changes while an instance is stale or unreachable do not trigger desktop notifications. The first fresh poll establishes a new baseline. Browser polling can be suspended or miss short outages. Configure **Uptime Kuma’s own notifications for real alerting**.
+
+#### Configured deployment
+
+Save this as `compose.yml` in a new directory. Replace `<DIGEST>` with the signed index digest as above.
+
+```yaml
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      - ./config:/etc/upyard:ro
+      - ./secrets:/run/secrets:ro
+      - ./data:/var/lib/upyard
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+Prepare the directories on Linux. The optional second command prints a password hash. The setup script generates and saves one for you.
+
+```bash
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config secrets data; do test ! -L "$d"; done; umask 077 && mkdir -p config secrets data && chown 65532:65532 config secrets data && chmod 0700 config secrets data'
+docker compose run --rm upyard hash-password
+```
+
+Continue with [Compose setup](docs/install.md#configured-deployment) to create secrets, write the configuration and start Upyard. See also [HTTP Uptime Kuma networking](docs/install.md#docker-to-http-uptime-kuma-on-port-3001), [source builds](docs/install.md#build-from-source) and [signature verification](docs/manual/upgrades.md#verify-the-image).
+
+## Creating an Uptime Kuma API Key
+
+Upyard authenticates to each Uptime Kuma instance's `/metrics` endpoint using HTTP Basic Auth with an empty username and the API key as the password.
+
+1. In Uptime Kuma, open **Settings > API Keys** and create a dedicated key for Upyard.
+2. Save the key to a `0600` file (or provide it via `api_key_env`).
+
+> **Important Uptime Kuma version warnings:**
+> - **Uptime Kuma v2:** Creating the first API key **permanently disables username/password access to `/metrics`**. Any existing Prometheus scrapers using username/password auth against `/metrics` must be updated to use an API key.
+> - **Uptime Kuma v3:** The `/metrics` endpoint is **disabled by default** and must be explicitly enabled in Uptime Kuma settings before Upyard can poll it.
+
+## Configuration
+
+**Upgrade notes** — If you omit `link_url`, logged-in users can see the configured Uptime Kuma base URL (`url`) through the new instance links. Use regular files owned by the running user for config and secrets. Set `chmod 0600 config.json` and have an administrator set container file ownership to `65532:65532`. Secure cookies now use the `__Host-` prefix. HTTPS users may need to sign in again. MCP HTTP requires at least 32 bytes for its bearer token. The dashboard flags instances configured with `allow_http: true` as **Insecure HTTP**, even when unreachable.
+
+Pass the configuration path with `-config /path/to/config.json` or `UPYARD_CONFIG`. See [config.example.json](config.example.json) for a starting template and [docs/configuration.md](docs/configuration.md) for the complete reference.
+
+Key settings:
+- `listen_addr`: Default `127.0.0.1:8080` (`UPYARD_LISTEN_ADDR`). Non-loopback requires auth.
+- `poll_interval`: Default `60s`, minimum `60s` (`UPYARD_POLL_INTERVAL`) to respect Uptime Kuma's 60 req/min rate limit.
+- `request_timeout`: Default `10s`, maximum `30s` (`UPYARD_REQUEST_TIMEOUT`).
+- `cert_expiry_days` sets the certificate warning window (1–3650 days, default 14, `UPYARD_CERT_EXPIRY_DAYS`).
+- `history_length`: Default `60` in-memory samples per monitor (`UPYARD_HISTORY_LENGTH`).
+- `update_check`: Default `false`. When `true`, Upyard checks the public GitHub releases API for the `mackiefamilyco/upyard` repository at most once every 24 hours (5s timeout, plain `upyard/<version>` User-Agent, in-memory cache) and shows signed-in admins a dismissible "vX.Y.Z available" banner when a newer stable release exists. Failures are silent, pre-releases are ignored, and no telemetry is sent. The banner's Dismiss only hides it for the current page — it returns on the next page load while a newer release stays cached (the "What's new" panel dismissal, in contrast, persists per user in the auth store).
+- `auth`: `"none"` (loopback only), `"password"`, or `"trusted_proxy"`.
+- `mcp`: Optional read-only MCP over HTTP (disabled unless `mcp.http_enabled: true`).
+- For [private or self-signed Uptime Kuma certificates](docs/configuration.md#private-or-self-signed-uptime-kuma-certificates), prefer `ca_file`, then `tls_fingerprint_sha256`. Use `tls_skip_verify: true` only as a last resort. A `ca_file` must be a regular file (symlinks are never followed) of at most 1 MiB; public CA bundles do not need secret-file permissions. Quick start supports the pin and skip options per instance.
+- `instances`: One or more Uptime Kuma origins (`https://` required unless `allow_http: true`), each with a unique `name` and exactly one of `api_key_file` (`0600`) or `api_key_env`. `HTTP_PROXY` / `HTTPS_PROXY` environment variables are not used for instance polling.
+- Set `"link_url": "https://status.example.com/kuma"` on an instance to give viewers a browser address while keeping its polling origin private. Omitting it exposes `url` as the link base. Instance and monitor names marked ↗ open Uptime Kuma in a new tab. **Filter** limits the Upyard view, **Monitors** toggles the group, and the target link opens the monitored service.
+
+## Authentication
+
+- **Password, Passkeys & Optional TOTP 2FA (`"password"`)**: Username + password login (`auth.username`, default `"admin"` — existing configs without `auth.username` keep working) with optional **WebAuthn passkeys** (`auth.passkeys`) and optional **TOTP two-factor authentication** (RFC 6238 HMAC-SHA1, 6 digits, 30s period, `+/-1` skew, replay rejection, same-origin server-generated QR SVG, and 10 one-time salted-SHA-256 recovery codes shown once). Generate an Argon2id PHC hash via `upyard hash-password` (reads from stdin only, never CLI arguments) and configure `auth.password_hash_file` (`0600`), `auth.password_hash_env`, or the versioned JSON `auth.store_file` (`0600`, required for passkeys and TOTP 2FA; `auth.store_key_file`, a `0600` 32-byte key file outside the auth store, is required whenever TOTP can be enabled — TOTP secrets are AES-256-GCM encrypted at rest with no plaintext fallback, and legacy plaintext secrets migrate on next write with a backup first or startup refuses with a clear error). Passkey RP ID and allowed origins come only from explicit configuration — `auth.passkeys.rp_id` / `rp_origins` or a `public_url` that derives them; with no `public_url` or RP config, passkeys work only on `localhost`, `127.0.0.1`, and `::1` (the UI explains why they are unavailable elsewhere). Signed-in users can enroll/manage TOTP 2FA and passkeys on `/account`; adding or removing a passkey and regenerating recovery codes always require fresh re-authentication (current password, current TOTP/recovery code, or passkey verification). Password logins with TOTP enabled enter a 5-minute single-use pending-2FA verification step with a pending cookie scoped to `/login/2fa`; passkey sign-in enforces mandatory user verification and completes multi-factor login directly. Password logins verify usernames in constant time and always run Argon2id verification so timing does not leak whether a username exists. Provides 256-bit `HttpOnly`, `SameSite=Strict` session cookies (marked `Secure` when native TLS is enabled or `auth.cookie_secure` is `true`), progressive login delays applied before Argon2id verification (rolling 15-minute window; per-account `1s`→`30s` and per-IP-bucket `5s`→`30s` schedules, `max(account, IP)` capped at `30s`, never a hard lockout, `429` + `Retry-After` only when 32 delayed requests are already waiting) with bounded concurrent Argon2id verification, CSRF validation (`Sec-Fetch-Site`, same-host `Origin`, and CSRF token), automatic credential reload when the hash or store file changes externally on disk, and an append-only audit log (`audit.file`, `O_APPEND`, `0600`, plus stderr; retention floor 90 days) recording logins, 2FA/passkey changes, recovery-code use, and CLI resets with OS-user/container actor — never secrets, with client IPs truncated (IPv4 `/24`, IPv6 `/48`).
+- **Trusted proxy mode (`"trusted_proxy"`)**: Trusts only direct TCP peers matching `trusted_proxies` CIDRs (never `X-Forwarded-For`; wildcard CIDRs `0.0.0.0/0` and `::/0` are rejected) and optionally enforces `required_header` (e.g. `Remote-User`). Your reverse proxy must authenticate every user.
+- **Local operator recovery (no web reset)**: Forgot your password, lost your passkey, or lost your 2FA device? Recover locally via `upyard admin reset-password --user admin`, `upyard admin remove-passkeys --user admin`, or `upyard admin disable-2fa --user admin` (no web password reset route exists; every action is logged without secrets — with OS-user/container actor — and creates a `0600` backup before rewriting). `reset-password` only resets the password: TOTP 2FA, recovery codes, and passkeys stay untouched, all sessions are revoked on reload, and the user must set a new password on the CSRF-protected `/change-password` page before reaching the dashboard. See [docs/recovery.md](docs/recovery.md).
+
+Full details: [docs/authentication.md](docs/authentication.md), [docs/passkeys.md](docs/passkeys.md), [docs/two-factor.md](docs/two-factor.md), [docs/recovery.md](docs/recovery.md), and [docs/reverse-proxy.md](docs/reverse-proxy.md).
+
+## Read-Only MCP Usage
+
+`upyard mcp` runs a standalone, read-only Model Context Protocol (MCP) server over stdio (newline-delimited JSON on stdin/stdout; all logs go to stderr). It does not open a web listener and caches on-demand instance polls for at least 60 seconds per instance.
+
+Example MCP client configuration (stdio):
+
+```json
+{
+  "mcpServers": {
+    "upyard": {
+      "command": "/usr/local/bin/upyard",
+      "args": ["mcp", "-config", "/etc/upyard/config.json"]
+    }
+  }
+}
+```
+
+Available read-only tools (all marked `readOnlyHint: true`):
+- `list_instances`
+- `list_monitors` (optional configured `instance` name, `status`, `name` substring, `limit`, `offset`)
+- `get_monitor` (configured `instance` name plus `id` or exact `name`)
+- `summary` (optional configured `instance` name)
+
+Instance arguments accept configured instance **names only** and reject URLs, `host:port`, or paths with `invalid_arguments`. Optional MCP over HTTP (`/mcp` with constant-time bearer auth, Host allowlist, and Origin allowlist) is documented in [docs/mcp.md](docs/mcp.md).
+
+## Security & Container Hardening
+
+Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+
+- **Read-only end to end**: Outbound `GET /metrics` only enforced by a structural `RoundTripper` guard (no redirects followed, `HTTP(S)_PROXY` env vars ignored, 5 MiB response cap, TLS verified by default). No write operations on Uptime Kuma, no browser API keys, no telemetry.
+- **Secret redaction**: Upyard is designed to keep these values out of logs. API keys, password hashes, and MCP bearer tokens use a redacted `Secret` type (`[redacted]`), require `0600` (`mode & 0077 == 0`) permissions for files, and are scrubbed from error messages, logs, HTML, JSON, and MCP outputs.
+- **Hardened container**: Built statically (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`) on a digest-pinned `golang:1.27.5` stage and packaged in digest-pinned `gcr.io/distroless/static-debian12:nonroot` (`USER nonroot:nonroot`). The Compose example enforces `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback port publishing (`127.0.0.1:8080:8080`), read-only secret file mounts, a single writable `0700` data volume (owned by UID `65532`) for the auth store and audit log, and a bounded `/tmp` tmpfs.
+
+See [SECURITY.md](SECURITY.md) and [docs/security.md](docs/security.md) for full details and vulnerability reporting.
+
+## Documentation
+
+- [docs/manual/](docs/manual/) — The Upyard instruction manual: installation, first-run wizard, configuration, TLS, notifications, wall mode, updates & upgrades, backup & restore, password reset, troubleshooting, FAQ, time zones
+- [docs/install.md](docs/install.md) — Binary & Docker installation
+- [docs/reverse-proxy.md](docs/reverse-proxy.md) — Reverse proxy guide (Caddy, Traefik, nginx + certbot)
+- [docs/configuration.md](docs/configuration.md) — Complete configuration reference
+- [docs/authentication.md](docs/authentication.md) — Username/password, auth store & trusted-proxy auth
+- [docs/passkeys.md](docs/passkeys.md) — WebAuthn passkeys setup, HTTPS/origin rules & troubleshooting
+- [docs/two-factor.md](docs/two-factor.md) — Optional TOTP 2FA (RFC 6238), QR enrollment, recovery codes & `auth.store_key_file`
+- [docs/recovery.md](docs/recovery.md) — Operator CLI recovery (forgot password, lost passkey, lost 2FA device)
+- [docs/mcp.md](docs/mcp.md) — Read-only MCP (stdio & HTTP)
+- [docs/security.md](docs/security.md) — Security model & hardening
+- [docs/ci.md](docs/ci.md) — CI, security scanning & runner policy
+
+## Support
+
+Upyard is **community-supported, with no SLA**.
+
+## Legal, License & Trademarks
+
+Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Mackie Family Co. LLC.
+
+The **Upyard** and **SteadyHarden** names and logos are reserved by Mackie Family Co. LLC; the MIT License does not grant trademark rights.
+
+Upyard, by SteadyHarden is an independent project by Mackie Family Co. LLC. It is not affiliated with, endorsed by, or sponsored by Uptime Kuma or its maintainers.

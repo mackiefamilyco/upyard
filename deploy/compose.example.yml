@@ -1,0 +1,67 @@
+# Run Compose from the checkout root after copying this file there as compose.yml.
+# Prepare all bind sources first (UID 65532, files 0400, data 0700).
+# Run docker compose up -d. For a source build see docs/install.md#build-from-source.
+# See docs/install.md for the directory-mount setup for first-time users.
+
+services:
+  upyard:
+    # Replace <DIGEST> with the signed release index digest (64 hex characters).
+    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=16m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      # Upyard stores, compares and logs times in UTC; the container defaults
+      # to UTC. Set TZ only to change the container clock, not log timestamps.
+      # TZ: Europe/Berlin
+      UPYARD_CONFIG: /etc/upyard/config.json
+    volumes:
+      # Writable state: versioned auth store (passkeys/TOTP/recovery codes) and the
+      # append-only audit log. Must be writable by UID 65532.
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+      - type: bind
+        source: ./config.json
+        target: /etc/upyard/config.json
+        bind:
+          create_host_path: false
+        read_only: true
+      # Read-only secret mounts.
+      - type: bind
+        source: ./secrets/store.key
+        target: /run/secrets/upyard_store_key
+        bind:
+          create_host_path: false
+        read_only: true
+      - type: bind
+        source: ./secrets/password.hash
+        target: /run/secrets/upyard_password_hash
+        bind:
+          create_host_path: false
+        read_only: true
+      - type: bind
+        source: ./secrets/prod-kuma.key
+        target: /run/secrets/prod_kuma_api_key
+        bind:
+          create_host_path: false
+        read_only: true
+      - type: bind
+        source: ./secrets/eu-kuma.key
+        target: /run/secrets/eu_kuma_api_key
+        bind:
+          create_host_path: false
+        read_only: true

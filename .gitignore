@@ -1,0 +1,39 @@
+# Binaries and build outputs
+/upyard
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+dist/
+site/
+
+# Test and coverage outputs
+*.test
+*.out
+coverage.*
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Local config and secrets
+*.local.json
+*.key
+*.secret
+
+# Editor / OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+config.json
+.env
+.env.*
+/secrets/
+/data/
+/config/
+/compose.yml
+upyard-login/

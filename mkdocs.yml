@@ -1,0 +1,83 @@
+site_name: Upyard docs
+site_url: https://steadyharden.com/upyard/docs/
+site_description: Documentation for Upyard by SteadyHarden, a free, self-hosted, read-only dashboard for several Uptime Kuma instances.
+repo_url: https://github.com/mackiefamilyco/upyard
+repo_name: mackiefamilyco/upyard
+docs_dir: docs
+exclude_docs: |
+  ci.md
+copyright: "© 2026 Mackie Family Co. LLC"
+
+hooks:
+  - scripts/csp_hook.py
+
+theme:
+  name: material
+  custom_dir: overrides
+  logo: assets/upyard/mark.svg
+  favicon: assets/upyard/favicon.ico
+  font: false
+  features:
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  upyard_logo_light: assets/upyard/mark.svg
+  upyard_logo_dark: assets/upyard/mark-dark.svg
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+nav:
+  - Home: index.md
+  - Manual:
+      - Installation: manual/installation.md
+      - First-run wizard: manual/init-wizard.md
+      - Configuration: manual/configuration.md
+      - TLS to Uptime Kuma: manual/tls.md
+      - Notifications: manual/notifications.md
+      - Wall mode: manual/wall-mode.md
+      - Update checks & upgrades: manual/upgrades.md
+      - Backup & restore: manual/backup-restore.md
+      - Password reset: manual/password-reset.md
+      - Troubleshooting: manual/troubleshooting.md
+      - FAQ: manual/faq.md
+      - Time zones: manual/time-zones.md
+  - Guides:
+      - Install guide (copy-paste scripts): install.md
+      - Reverse proxy: reverse-proxy.md
+      - Authentication: authentication.md
+      - Passkeys: passkeys.md
+      - Two-factor authentication: two-factor.md
+      - Operator recovery: recovery.md
+      - Read-only MCP server: mcp.md
+  - Reference:
+      - Configuration reference: configuration.md
+      - Security model: security.md

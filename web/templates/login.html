@@ -1,0 +1,40 @@
+{{define "content"}}
+<section class="panel panel-narrow" aria-labelledby="login-heading">
+  <h1 id="login-heading" class="page-title">Sign in to Upyard</h1>
+  <p class="lead">Enter your username and password to view monitor status.</p>
+
+  {{- if .ErrorMessage}}
+  <div class="notice tone-crit" role="alert">{{.ErrorMessage}}</div>
+  {{- end}}
+
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group">
+      <label class="form-label" for="username">Username</label>
+      <input class="form-input" id="username" name="username" type="text" autocomplete="username" required autofocus>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="password">Password</label>
+      <input class="form-input" id="password" name="password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary btn-full">Sign in</button>
+    </div>
+  </form>
+
+  {{- if .PasskeysEnabled}}
+  <div class="auth-divider" aria-hidden="true"><span>or</span></div>
+
+  <div id="passkey-login-section" data-csrf-token="{{.CSRFToken}}" data-reverse-proxy-url="{{.ReverseProxyURL}}">
+    {{- if .PasskeyWarning}}
+    <div class="notice tone-warn" role="alert">
+      <p class="notice-text">{{.PasskeyWarning}}</p>
+      <p class="notice-link-row"><a href="{{.ReverseProxyURL}}" target="_blank" rel="noopener noreferrer">Open docs/reverse-proxy.md</a></p>
+    </div>
+    {{- end}}
+    <div id="passkey-status" class="notice tone-crit" role="alert" hidden></div>
+    <button type="button" id="passkey-login-btn" class="btn btn-full"{{if .PasskeyWarning}} disabled{{end}}>Sign in with a passkey</button>
+  </div>
+  {{- end}}
+</section>
+{{end}}

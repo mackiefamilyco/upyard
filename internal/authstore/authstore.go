@@ -1,0 +1,1032 @@
+// Package authstore implements a versioned, forward-compatible authentication
+// store designed for Release 0 username+password credentials and future
+// WebAuthn passkeys, TOTP secrets, and hashed recovery codes without breaking
+// migrations.
+package authstore
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mackiefamilyco/upyard/internal/auth"
+	"github.com/mackiefamilyco/upyard/internal/secret"
+)
+
+const (
+	// CurrentVersion is the auth store JSON schema version written by this release.
+	CurrentVersion = 1
+
+	// DefaultUsername is the default username used when auth.username is omitted.
+	DefaultUsername = "admin"
+
+	// PasswordAlgoArgon2id is the only password hashing algorithm supported in R0.
+	PasswordAlgoArgon2id = "argon2id"
+
+	maxStoreFileBytes = 1024 * 1024 // 1 MiB
+)
+
+var (
+	// ErrUserNotFound is returned when a requested username does not exist.
+	ErrUserNotFound = errors.New("user not found")
+
+	usernameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
+
+// ValidateUsername validates that username is non-empty and matches the
+// allowed character set (ASCII letters, digits, '.', '_', '-', 1-64 chars).
+func ValidateUsername(username string) error {
+	if !usernameRE.MatchString(username) {
+		return fmt.Errorf("invalid username %q: must match [A-Za-z0-9._-]{1,64}", username)
+	}
+	return nil
+}
+
+// Document is the versioned on-disk representation of Upyard's auth store.
+// Unknown top-level fields are preserved in Extra across rewrites.
+type Document struct {
+	Version int
+	Users   []User
+	Extra   map[string]json.RawMessage
+}
+
+// User represents one account entry in the auth store.
+// Optional sections (Passkeys, TOTP, RecoveryCodes) may be omitted when
+// reading and are preserved along with any unknown fields in Extra on rewrite.
+type User struct {
+	Username           string
+	Password           *PasswordCredential
+	MustChangePassword bool
+	Passkeys           json.RawMessage // JSON array (or omitted on read); WebAuthn passkeys
+	TOTP               json.RawMessage // JSON object or null (or omitted on read); TOTP 2FA
+	RecoveryCodes      json.RawMessage // JSON array (or omitted on read); hashed recovery codes
+	Extra              map[string]json.RawMessage
+}
+
+// PasswordCredential holds a user's password hash metadata.
+// Hash is wrapped in secret.Secret so logging or default formatting always
+// emits "[redacted]".
+type PasswordCredential struct {
+	Algo  string
+	Hash  secret.Secret
+	Extra map[string]json.RawMessage
+}
+
+// NewSeedDocument creates a version 1 Document seeded with a single user and
+// Argon2id password hash.
+func NewSeedDocument(username string, passwordHash secret.Secret) (*Document, error) {
+	if err := ValidateUsername(username); err != nil {
+		return nil, err
+	}
+	if err := auth.ValidatePHCHash(passwordHash.Value()); err != nil {
+		return nil, fmt.Errorf("invalid password hash: %w", err)
+	}
+	return &Document{
+		Version: CurrentVersion,
+		Users: []User{
+			{
+				Username: username,
+				Password: &PasswordCredential{
+					Algo: PasswordAlgoArgon2id,
+					Hash: passwordHash,
+				},
+				Passkeys:      json.RawMessage("[]"),
+				TOTP:          json.RawMessage("null"),
+				RecoveryCodes: json.RawMessage("[]"),
+			},
+		},
+	}, nil
+}
+
+// Parse parses and validates a versioned auth store JSON document.
+// Missing optional sections (passkeys, totp, recovery_codes) are accepted and
+// unknown future fields at the document, user, and password levels are preserved.
+func Parse(data []byte) (*Document, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMap); err != nil {
+		return nil, fmt.Errorf("parse auth store JSON: %w", err)
+	}
+	if rawMap == nil {
+		return nil, errors.New("auth store JSON must be an object")
+	}
+
+	verRaw, ok := rawMap["version"]
+	if !ok {
+		return nil, errors.New("auth store missing required \"version\" field")
+	}
+	var version int
+	if err := json.Unmarshal(verRaw, &version); err != nil {
+		return nil, fmt.Errorf("auth store invalid \"version\" field: %w", err)
+	}
+	if version < 1 {
+		return nil, fmt.Errorf("auth store version %d is invalid", version)
+	}
+	if version > CurrentVersion {
+		return nil, fmt.Errorf("unsupported auth store version %d (maximum supported by this Upyard version is %d)", version, CurrentVersion)
+	}
+
+	usersRaw, ok := rawMap["users"]
+	if !ok {
+		return nil, errors.New("auth store missing required \"users\" field")
+	}
+	var rawUsers []json.RawMessage
+	if err := json.Unmarshal(usersRaw, &rawUsers); err != nil {
+		return nil, fmt.Errorf("auth store invalid \"users\" field: %w", err)
+	}
+	if len(rawUsers) == 0 {
+		return nil, errors.New("auth store must contain at least one user")
+	}
+
+	seen := make(map[string]struct{}, len(rawUsers))
+	users := make([]User, 0, len(rawUsers))
+	for i, ru := range rawUsers {
+		u, err := parseUser(ru)
+		if err != nil {
+			return nil, fmt.Errorf("auth store users[%d]: %w", i, err)
+		}
+		if _, dup := seen[u.Username]; dup {
+			return nil, fmt.Errorf("auth store users[%d]: duplicate username %q", i, u.Username)
+		}
+		seen[u.Username] = struct{}{}
+		users = append(users, u)
+	}
+
+	var extra map[string]json.RawMessage
+	for k, v := range rawMap {
+		if k == "version" || k == "users" {
+			continue
+		}
+		if extra == nil {
+			extra = make(map[string]json.RawMessage)
+		}
+		extra[k] = cloneRaw(v)
+	}
+
+	return &Document{
+		Version: version,
+		Users:   users,
+		Extra:   extra,
+	}, nil
+}
+
+func parseUser(data []byte) (User, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMap); err != nil {
+		return User{}, fmt.Errorf("invalid user object: %w", err)
+	}
+	if rawMap == nil {
+		return User{}, errors.New("user entry must be a JSON object")
+	}
+
+	nameRaw, ok := rawMap["username"]
+	if !ok {
+		return User{}, errors.New("missing \"username\"")
+	}
+	var username string
+	if err := json.Unmarshal(nameRaw, &username); err != nil {
+		return User{}, fmt.Errorf("invalid \"username\": %w", err)
+	}
+	if err := ValidateUsername(username); err != nil {
+		return User{}, err
+	}
+
+	u := User{
+		Username: username,
+	}
+
+	if pwRaw, exists := rawMap["password"]; exists && !isJSONNull(pwRaw) {
+		pw, err := parsePassword(pwRaw)
+		if err != nil {
+			return User{}, fmt.Errorf("password: %w", err)
+		}
+		u.Password = pw
+	} else {
+		return User{}, errors.New("missing \"password\" credential")
+	}
+
+	if mcpRaw, exists := rawMap["must_change_password"]; exists && !isJSONNull(mcpRaw) {
+		var mustChange bool
+		if err := json.Unmarshal(mcpRaw, &mustChange); err != nil {
+			return User{}, fmt.Errorf("invalid \"must_change_password\" field: %w", err)
+		}
+		u.MustChangePassword = mustChange
+	}
+
+	if pkRaw, exists := rawMap["passkeys"]; exists {
+		if !isJSONNull(pkRaw) {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(pkRaw, &arr); err != nil {
+				return User{}, fmt.Errorf("invalid \"passkeys\" field: %w", err)
+			}
+		}
+		u.Passkeys = cloneRaw(pkRaw)
+	}
+
+	if totpRaw, exists := rawMap["totp"]; exists {
+		if !isJSONNull(totpRaw) {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(totpRaw, &obj); err != nil {
+				return User{}, fmt.Errorf("invalid \"totp\" field: %w", err)
+			}
+		}
+		u.TOTP = cloneRaw(totpRaw)
+	}
+
+	if rcRaw, exists := rawMap["recovery_codes"]; exists {
+		if !isJSONNull(rcRaw) {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(rcRaw, &arr); err != nil {
+				return User{}, fmt.Errorf("invalid \"recovery_codes\" field: %w", err)
+			}
+		}
+		u.RecoveryCodes = cloneRaw(rcRaw)
+	}
+
+	for k, v := range rawMap {
+		switch k {
+		case "username", "password", "must_change_password", "passkeys", "totp", "recovery_codes":
+			continue
+		default:
+			if u.Extra == nil {
+				u.Extra = make(map[string]json.RawMessage)
+			}
+			u.Extra[k] = cloneRaw(v)
+		}
+	}
+
+	return u, nil
+}
+
+func parsePassword(data []byte) (*PasswordCredential, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMap); err != nil {
+		return nil, fmt.Errorf("invalid password object: %w", err)
+	}
+	if rawMap == nil {
+		return nil, errors.New("password must be a JSON object")
+	}
+
+	algoRaw, ok := rawMap["algo"]
+	if !ok {
+		return nil, errors.New("missing \"algo\"")
+	}
+	var algo string
+	if err := json.Unmarshal(algoRaw, &algo); err != nil {
+		return nil, fmt.Errorf("invalid \"algo\": %w", err)
+	}
+	if algo != PasswordAlgoArgon2id {
+		return nil, fmt.Errorf("unsupported password algorithm %q (expected %q)", algo, PasswordAlgoArgon2id)
+	}
+
+	hashRaw, ok := rawMap["hash"]
+	if !ok {
+		return nil, errors.New("missing \"hash\"")
+	}
+	var hashStr string
+	if err := json.Unmarshal(hashRaw, &hashStr); err != nil {
+		return nil, errors.New("invalid \"hash\" field")
+	}
+	if err := auth.ValidatePHCHash(hashStr); err != nil {
+		return nil, err
+	}
+
+	var extra map[string]json.RawMessage
+	for k, v := range rawMap {
+		if k == "algo" || k == "hash" {
+			continue
+		}
+		if extra == nil {
+			extra = make(map[string]json.RawMessage)
+		}
+		extra[k] = cloneRaw(v)
+	}
+
+	return &PasswordCredential{
+		Algo:  algo,
+		Hash:  secret.New(strings.TrimSpace(hashStr)),
+		Extra: extra,
+	}, nil
+}
+
+// Encode serializes doc into indented JSON suitable for writing to a 0600 auth
+// store file. It intentionally writes raw password hashes only through this
+// explicit store-serialization entrypoint and preserves all unknown fields.
+func Encode(doc *Document) ([]byte, error) {
+	if doc == nil {
+		return nil, errors.New("auth store document is nil")
+	}
+	if doc.Version < 1 || doc.Version > CurrentVersion {
+		return nil, fmt.Errorf("invalid auth store version %d", doc.Version)
+	}
+	if len(doc.Users) == 0 {
+		return nil, errors.New("auth store must contain at least one user")
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString("{\n")
+	writeKeyValue(&buf, "  ", "version", jsonInt(doc.Version), true)
+
+	buf.WriteString("  \"users\": [\n")
+	for i, u := range doc.Users {
+		uBytes, err := encodeUser(u)
+		if err != nil {
+			return nil, fmt.Errorf("encode user[%d]: %w", i, err)
+		}
+		buf.Write(indentBlock(uBytes, "    "))
+		if i < len(doc.Users)-1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("  ]")
+
+	extraKeys := sortedKeys(doc.Extra)
+	if len(extraKeys) > 0 {
+		buf.WriteString(",\n")
+		for i, k := range extraKeys {
+			compacted, err := formatRaw(doc.Extra[k], "  ")
+			if err != nil {
+				return nil, fmt.Errorf("encode extra field %q: %w", k, err)
+			}
+			writeKeyValue(&buf, "  ", k, compacted, i < len(extraKeys)-1)
+		}
+	} else {
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("}\n")
+
+	return buf.Bytes(), nil
+}
+
+func encodeUser(u User) ([]byte, error) {
+	if err := ValidateUsername(u.Username); err != nil {
+		return nil, err
+	}
+	if u.Password == nil {
+		return nil, errors.New("user missing password credential")
+	}
+	pwBytes, err := encodePassword(u.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	passkeys := u.Passkeys
+	if len(bytes.TrimSpace(passkeys)) == 0 {
+		passkeys = json.RawMessage("[]")
+	}
+	totp := u.TOTP
+	if len(bytes.TrimSpace(totp)) == 0 {
+		totp = json.RawMessage("null")
+	}
+	recoveryCodes := u.RecoveryCodes
+	if len(bytes.TrimSpace(recoveryCodes)) == 0 {
+		recoveryCodes = json.RawMessage("[]")
+	}
+
+	nameJSON, _ := json.Marshal(u.Username)
+	pkFormatted, err := formatRaw(passkeys, "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode passkeys: %w", err)
+	}
+	totpFormatted, err := formatRaw(totp, "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode totp: %w", err)
+	}
+	rcFormatted, err := formatRaw(recoveryCodes, "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode recovery_codes: %w", err)
+	}
+
+	extraKeys := sortedKeys(u.Extra)
+
+	var buf bytes.Buffer
+	buf.WriteString("{\n")
+	writeKeyValue(&buf, "  ", "username", nameJSON, true)
+	writeKeyValue(&buf, "  ", "password", indentSubsequent(pwBytes, "  "), true)
+	if u.MustChangePassword {
+		writeKeyValue(&buf, "  ", "must_change_password", []byte("true"), true)
+	}
+	writeKeyValue(&buf, "  ", "passkeys", pkFormatted, true)
+	writeKeyValue(&buf, "  ", "totp", totpFormatted, true)
+	writeKeyValue(&buf, "  ", "recovery_codes", rcFormatted, len(extraKeys) > 0)
+
+	for i, k := range extraKeys {
+		val, err := formatRaw(u.Extra[k], "  ")
+		if err != nil {
+			return nil, fmt.Errorf("encode extra user field %q: %w", k, err)
+		}
+		writeKeyValue(&buf, "  ", k, val, i < len(extraKeys)-1)
+	}
+
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func encodePassword(p *PasswordCredential) ([]byte, error) {
+	if p.Algo != PasswordAlgoArgon2id {
+		return nil, fmt.Errorf("unsupported password algorithm %q", p.Algo)
+	}
+	if err := auth.ValidatePHCHash(p.Hash.Value()); err != nil {
+		return nil, err
+	}
+	algoJSON, _ := json.Marshal(p.Algo)
+	hashJSON, _ := json.Marshal(p.Hash.Value())
+	extraKeys := sortedKeys(p.Extra)
+
+	var buf bytes.Buffer
+	buf.WriteString("{\n")
+	writeKeyValue(&buf, "  ", "algo", algoJSON, true)
+	writeKeyValue(&buf, "  ", "hash", hashJSON, len(extraKeys) > 0)
+	for i, k := range extraKeys {
+		val, err := formatRaw(p.Extra[k], "  ")
+		if err != nil {
+			return nil, fmt.Errorf("encode extra password field %q: %w", k, err)
+		}
+		writeKeyValue(&buf, "  ", k, val, i < len(extraKeys)-1)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// FindUser returns the index of username in doc.Users or -1 if not present.
+func (d *Document) FindUser(username string) int {
+	if d == nil {
+		return -1
+	}
+	for i := range d.Users {
+		if d.Users[i].Username == username {
+			return i
+		}
+	}
+	return -1
+}
+
+// SetPasswordHash updates an existing user's Argon2id password hash while
+// preserving all other fields on the user and document.
+func (d *Document) SetPasswordHash(username string, newHash secret.Secret) error {
+	if err := ValidateUsername(username); err != nil {
+		return err
+	}
+	if err := auth.ValidatePHCHash(newHash.Value()); err != nil {
+		return err
+	}
+	idx := d.FindUser(username)
+	if idx < 0 {
+		return fmt.Errorf("%w: %q", ErrUserNotFound, username)
+	}
+	if d.Users[idx].Password == nil {
+		d.Users[idx].Password = &PasswordCredential{}
+	}
+	d.Users[idx].Password.Algo = PasswordAlgoArgon2id
+	d.Users[idx].Password.Hash = newHash
+	return nil
+}
+
+// SetMustChangePassword updates a user's forced-password-change flag while
+// preserving all other credentials (2FA, passkeys, recovery codes, extra fields).
+func (d *Document) SetMustChangePassword(username string, required bool) error {
+	idx := d.FindUser(username)
+	if idx < 0 {
+		return fmt.Errorf("%w: %q", ErrUserNotFound, username)
+	}
+	d.Users[idx].MustChangePassword = required
+	return nil
+}
+
+// MustChangePassword reports whether username must set a new password before
+// accessing the dashboard (set after a local CLI password reset).
+func (d *Document) MustChangePassword(username string) bool {
+	idx := d.FindUser(username)
+	if idx < 0 {
+		return false
+	}
+	return d.Users[idx].MustChangePassword
+}
+
+// VerifyCredentials checks username and password against the document in a way
+// that avoids revealing whether username exists via timing:
+//   - All usernames are compared using constant-time comparison over fixed-size
+//     SHA-256 digests without short-circuiting.
+//   - Argon2id password verification ALWAYS executes (using the matched user's
+//     hash, or the first user's hash as a same-cost fallback when no username
+//     matched) so timing does not leak username existence.
+func (d *Document) VerifyCredentials(username, password string) (bool, error) {
+	if d == nil || len(d.Users) == 0 {
+		return false, errors.New("auth store contains no users")
+	}
+
+	submittedDigest := sha256.Sum256([]byte(username))
+	matched := 0
+	targetHash := d.Users[0].Password.Hash.Value()
+
+	for i := range d.Users {
+		userDigest := sha256.Sum256([]byte(d.Users[i].Username))
+		eq := subtle.ConstantTimeCompare(submittedDigest[:], userDigest[:])
+		if eq == 1 {
+			matched = 1
+			targetHash = d.Users[i].Password.Hash.Value()
+		}
+	}
+
+	pwOK, err := auth.VerifyPassword(password, targetHash)
+	if err != nil {
+		return false, err
+	}
+	return matched == 1 && pwOK, nil
+}
+
+// LoadFile opens an auth store file, checks that it is a regular file with
+// mode & 0077 == 0 (e.g. 0600), reads it with a size cap, and parses it.
+func LoadFile(path string) (*Document, error) {
+	doc, _, err := loadFileWithInfo(path)
+	return doc, err
+}
+
+func loadFileWithInfo(path string) (*Document, os.FileInfo, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil, errors.New("auth store file path is empty")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open auth store %q: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat auth store %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("auth store %q must be a regular file", path)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return nil, nil, fmt.Errorf(
+			"auth store %q has insecure permissions %04o: must not be accessible by group or others (mode & 0077 must be 0, e.g. 0600)",
+			path, perm,
+		)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxStoreFileBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read auth store %q: %w", path, err)
+	}
+	if len(raw) > maxStoreFileBytes {
+		return nil, nil, fmt.Errorf("auth store %q exceeds maximum size of %d bytes", path, maxStoreFileBytes)
+	}
+
+	doc, err := Parse(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("auth store %q: %w", path, err)
+	}
+	return doc, info, nil
+}
+
+// SaveFile atomically writes doc to path with mode 0600. If path already
+// exists, a backup copy is first written to <path>.bak-<timestamp> (mode 0600)
+// and its path is returned.
+func SaveFile(path string, doc *Document, now time.Time) (backupPath string, err error) {
+	data, err := Encode(doc)
+	if err != nil {
+		return "", err
+	}
+	return WriteFileAtomicWithBackup(path, data, now)
+}
+
+// WriteFileAtomicWithBackup backs up path to <path>.bak-<timestamp> (mode 0600)
+// if path already exists, then writes data to a temporary file in the same
+// directory (mode 0600), fsyncs it, and atomically renames it over path.
+func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupPath string, err error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("target file path is empty")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	if info, statErr := os.Stat(path); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("target path %q is not a regular file", path)
+		}
+		backupPath, err = createBackupFile(path, now)
+		if err != nil {
+			return "", err
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("stat %q: %w", path, statErr)
+	}
+
+	if err := writeAtomic0600(path, data); err != nil {
+		return backupPath, err
+	}
+	return backupPath, nil
+}
+
+func createBackupFile(srcPath string, now time.Time) (string, error) {
+	srcBytes, err := os.ReadFile(srcPath)
+	if err != nil {
+		return "", fmt.Errorf("read existing file %q for backup: %w", srcPath, err)
+	}
+
+	ts := now.UTC().Format("20060102T150405Z")
+	base := srcPath + ".bak-" + ts
+
+	var dst *os.File
+	var dstPath string
+	for attempt := 0; attempt < 100; attempt++ {
+		candidate := base
+		if attempt > 0 {
+			candidate = fmt.Sprintf("%s-%d", base, attempt)
+		}
+		f, openErr := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if openErr == nil {
+			dst = f
+			dstPath = candidate
+			break
+		}
+		if !errors.Is(openErr, os.ErrExist) {
+			return "", fmt.Errorf("create backup file %q: %w", candidate, openErr)
+		}
+	}
+	if dst == nil {
+		return "", fmt.Errorf("could not allocate unique backup filename for %q", srcPath)
+	}
+
+	if err := dst.Chmod(0o600); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("chmod backup file %q: %w", dstPath, err)
+	}
+	if _, err := dst.Write(srcBytes); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("write backup file %q: %w", dstPath, err)
+	}
+	if err := dst.Sync(); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("sync backup file %q: %w", dstPath, err)
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("close backup file %q: %w", dstPath, err)
+	}
+	return dstPath, nil
+}
+
+func writeAtomic0600(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	// Create the parent directory (mode 0700) if it does not yet exist so a
+	// freshly mounted empty data volume works without manual subdirectories.
+	// Existing directories are left untouched.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create auth store directory %q: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".upyard-auth-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp file in %q: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp file: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return fmt.Errorf("rename temp file to %q: %w", targetPath, err)
+	}
+	cleanup = false
+	return nil
+}
+
+// Reloader caches the active auth store Document and reloads it automatically
+// when the backing store_file or password_hash_file changes (mtime, size, or
+// inode via atomic rename).
+type Reloader struct {
+	mu           sync.Mutex
+	storeFile    string
+	hashFile     string
+	seedUsername string
+	storeKey     []byte
+	doc          *Document
+	lastSource   string // "store", "hash", or "static"
+	lastInfo     os.FileInfo
+}
+
+// NewReloader constructs a Reloader from either an existing storeFile, a
+// passwordHashFile, or a static seed (username + passwordHash).
+func NewReloader(storeFile, passwordHashFile, username string, seedHash secret.Secret) (*Reloader, error) {
+	if username == "" {
+		username = DefaultUsername
+	}
+	if err := ValidateUsername(username); err != nil {
+		return nil, err
+	}
+
+	r := &Reloader{
+		storeFile:    strings.TrimSpace(storeFile),
+		hashFile:     strings.TrimSpace(passwordHashFile),
+		seedUsername: username,
+	}
+
+	if r.storeFile != "" {
+		doc, info, err := loadFileWithInfo(r.storeFile)
+		if err == nil {
+			r.doc = doc
+			r.lastSource = "store"
+			r.lastInfo = info
+			return r, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+
+	if r.hashFile != "" {
+		info, err := os.Stat(r.hashFile)
+		if err != nil {
+			return nil, fmt.Errorf("stat password_hash_file %q: %w", r.hashFile, err)
+		}
+		hashSec, err := secret.LoadFile(r.hashFile)
+		if err != nil {
+			return nil, fmt.Errorf("load password_hash_file: %w", err)
+		}
+		doc, err := NewSeedDocument(username, hashSec)
+		if err != nil {
+			return nil, err
+		}
+		r.doc = doc
+		r.lastSource = "hash"
+		r.lastInfo = info
+		return r, nil
+	}
+
+	doc, err := NewSeedDocument(username, seedHash)
+	if err != nil {
+		return nil, err
+	}
+	r.doc = doc
+	r.lastSource = "static"
+	return r, nil
+}
+
+// StoreFile returns the configured auth store file path, if any.
+func (r *Reloader) StoreFile() string {
+	return r.storeFile
+}
+
+// SetStoreKey configures the 32-byte encryption key used to automatically
+// migrate any legacy plaintext TOTP secrets to AES-256-GCM on the next write
+// (with a 0600 backup created first).
+func (r *Reloader) SetStoreKey(key []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(key) == 0 {
+		r.storeKey = nil
+		return
+	}
+	cp := make([]byte, len(key))
+	copy(cp, key)
+	r.storeKey = cp
+}
+
+// Current returns the active Document, reloading from disk if store_file or
+// password_hash_file was created or modified since the last load. The boolean
+// reloaded is true whenever the credentials were refreshed from disk.
+func (r *Reloader) Current() (doc *Document, reloaded bool, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.currentLocked()
+}
+
+func (r *Reloader) currentLocked() (doc *Document, reloaded bool, err error) {
+	if r.storeFile != "" {
+		info, statErr := os.Stat(r.storeFile)
+		if statErr == nil {
+			if r.lastSource != "store" || fileChanged(r.lastInfo, info) {
+				loaded, loadedInfo, loadErr := loadFileWithInfo(r.storeFile)
+				if loadErr != nil {
+					return nil, false, loadErr
+				}
+				r.doc = loaded
+				r.lastSource = "store"
+				r.lastInfo = loadedInfo
+				return r.doc, true, nil
+			}
+			return r.doc, false, nil
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, false, fmt.Errorf("stat auth store %q: %w", r.storeFile, statErr)
+		}
+		if r.lastSource == "store" {
+			return nil, false, fmt.Errorf("auth store %q is no longer accessible", r.storeFile)
+		}
+	}
+
+	if r.hashFile != "" {
+		info, statErr := os.Stat(r.hashFile)
+		if statErr != nil {
+			return nil, false, fmt.Errorf("stat password_hash_file %q: %w", r.hashFile, statErr)
+		}
+		if r.lastSource != "hash" || fileChanged(r.lastInfo, info) {
+			hashSec, loadErr := secret.LoadFile(r.hashFile)
+			if loadErr != nil {
+				return nil, false, fmt.Errorf("reload password_hash_file: %w", loadErr)
+			}
+			seeded, seedErr := NewSeedDocument(r.seedUsername, hashSec)
+			if seedErr != nil {
+				return nil, false, fmt.Errorf("reload password_hash_file: %w", seedErr)
+			}
+			r.doc = seeded
+			r.lastSource = "hash"
+			r.lastInfo = info
+			return r.doc, true, nil
+		}
+	}
+
+	return r.doc, false, nil
+}
+
+// Update reloads any external on-disk changes, clones the active Document,
+// applies fn, atomically writes the updated store_file (creating a 0600 backup
+// before rewriting if store_file already exists), and syncs the cached file
+// metadata so Upyard's own write is not mistaken for an external reload.
+func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPath string, externalReload bool, err error) {
+	if r.storeFile == "" {
+		return "", false, ErrStoreFileNotConfigured
+	}
+	if fn == nil {
+		return "", false, errors.New("update function is nil")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	cur, reloaded, err := r.currentLocked()
+	if err != nil {
+		return "", false, err
+	}
+
+	// Clone via Encode+Parse so failed mutations never corrupt r.doc.
+	raw, err := Encode(cur)
+	if err != nil {
+		return "", reloaded, err
+	}
+	cloned, err := Parse(raw)
+	if err != nil {
+		return "", reloaded, err
+	}
+
+	if err := fn(cloned); err != nil {
+		return "", reloaded, err
+	}
+
+	// Automatically migrate any legacy plaintext TOTP secrets to AES-256-GCM on
+	// write if a store key is configured; refuse to write plaintext TOTP secrets
+	// without a store key.
+	if len(r.storeKey) > 0 {
+		if _, merr := cloned.MigratePlaintextTOTPSecrets(r.storeKey); merr != nil {
+			return "", reloaded, merr
+		}
+	} else {
+		_, hasPlain, herr := cloned.HasAnyTOTP()
+		if herr != nil {
+			return "", reloaded, herr
+		}
+		if hasPlain {
+			return "", reloaded, ErrTOTPPlaintextUnsupported
+		}
+	}
+
+	backupPath, err = SaveFile(r.storeFile, cloned, now)
+	if err != nil {
+		return backupPath, reloaded, err
+	}
+
+	info, err := os.Stat(r.storeFile)
+	if err != nil {
+		return backupPath, reloaded, fmt.Errorf("stat updated auth store %q: %w", r.storeFile, err)
+	}
+	r.doc = cloned
+	r.lastSource = "store"
+	r.lastInfo = info
+	return backupPath, reloaded, nil
+}
+
+func fileChanged(prev, cur os.FileInfo) bool {
+	if prev == nil || cur == nil {
+		return true
+	}
+	if !os.SameFile(prev, cur) {
+		return true
+	}
+	if !prev.ModTime().Equal(cur.ModTime()) {
+		return true
+	}
+	return prev.Size() != cur.Size()
+}
+
+func cloneRaw(b json.RawMessage) json.RawMessage {
+	if b == nil {
+		return nil
+	}
+	cp := make(json.RawMessage, len(b))
+	copy(cp, b)
+	return cp
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func sortedKeys(m map[string]json.RawMessage) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func jsonInt(v int) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func formatRaw(raw json.RawMessage, prefix string) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, bytes.TrimSpace(raw), prefix, "  "); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func indentBlock(b []byte, prefix string) []byte {
+	lines := bytes.Split(b, []byte("\n"))
+	var out bytes.Buffer
+	for i, line := range lines {
+		out.WriteString(prefix)
+		out.Write(line)
+		if i < len(lines)-1 {
+			out.WriteByte('\n')
+		}
+	}
+	return out.Bytes()
+}
+
+func indentSubsequent(b []byte, prefix string) []byte {
+	lines := bytes.Split(b, []byte("\n"))
+	var out bytes.Buffer
+	for i, line := range lines {
+		if i > 0 {
+			out.WriteString(prefix)
+		}
+		out.Write(line)
+		if i < len(lines)-1 {
+			out.WriteByte('\n')
+		}
+	}
+	return out.Bytes()
+}
+
+func writeKeyValue(buf *bytes.Buffer, indent, key string, val []byte, trailingComma bool) {
+	kBytes, _ := json.Marshal(key)
+	buf.WriteString(indent)
+	buf.Write(kBytes)
+	buf.WriteString(": ")
+	buf.Write(val)
+	if trailingComma {
+		buf.WriteByte(',')
+	}
+	buf.WriteByte('\n')
+}

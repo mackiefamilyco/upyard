@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste API keys, unredacted configs, or `/metrics` output containing secrets.**
+
+        Never include secrets or private hostnames, including in screenshots or logs.
+        [Report security issues privately](https://github.com/mackiefamilyco/upyard/security/advisories/new).
+  - type: textarea
+    id: details
+    attributes:
+      label: What problem would this solve?
+      description: Describe your use case and the behavior you would like.
+    validations:
+      required: true

@@ -1,0 +1,491 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"golang.org/x/term"
+
+	"github.com/mackiefamilyco/upyard/internal/auth"
+	"github.com/mackiefamilyco/upyard/internal/authstore"
+	"github.com/mackiefamilyco/upyard/internal/config"
+	"github.com/mackiefamilyco/upyard/internal/httpclient"
+	"github.com/mackiefamilyco/upyard/internal/secret"
+)
+
+// initHashPassword defaults to auth.HashPassword and may be overridden in
+// tests to keep the wizard fast.
+var initHashPassword = auth.HashPassword
+
+func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", "", "path for the new JSON config file (or set "+config.EnvConfigPath+")")
+	if fs.Parse(args) != nil || fs.NArg() != 0 {
+		printUsage(stderr)
+		return 2
+	}
+	target := strings.TrimSpace(*path)
+	if target == "" {
+		if envPath, ok := os.LookupEnv(config.EnvConfigPath); ok && strings.TrimSpace(envPath) != "" {
+			target = strings.TrimSpace(envPath)
+		} else {
+			target = "config.json"
+		}
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		fmt.Fprintln(stderr, "Setup stopped:", err)
+		return 1
+	}
+	target = abs
+	if err := setup(target, stdin, stderr); err != nil {
+		fmt.Fprintln(stderr, "Setup stopped:", err)
+		return 1
+	}
+	fmt.Fprintf(stderr, "Saved %s — testing Kuma connections\n", target)
+	code := runCheck([]string{"-config", target}, stdout, stderr)
+	if code == 0 {
+		fmt.Fprintln(stderr, "All instances answered their first check. Start Upyard with:")
+		fmt.Fprintf(stderr, "  upyard serve -config %s\n", target)
+	} else {
+		fmt.Fprintln(stderr, "Some instances failed their first check; the configuration is saved. Fix the URL, key or TLS settings and re-run `upyard check`.")
+	}
+	return code
+}
+
+// publish creates path exclusively and atomically: it writes data to a private
+// temporary file in the same directory, fsyncs it, then hard-links it into
+// place. The link fails when path already exists, so an existing config, auth
+// store, store key, or API key file is never replaced.
+func publish(path string, data []byte) error {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("refusing to overwrite existing file %s", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".setup-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("refusing to overwrite existing file %s", path)
+		}
+		return err
+	}
+	return nil
+}
+
+// setup runs the interactive first-run wizard and writes the config, auth
+// store, store key, and API key files next to path. Before anything is
+// written, the data directory must be a real directory owned by the current
+// user with mode 0700 (missing directories are created that way; unsafe
+// existing ones are refused with fix instructions, never modified). It
+// refuses to overwrite any existing file, validates the result with the same
+// loader used at startup, and rolls back every file it created when anything
+// fails.
+func setup(path string, in io.Reader, out io.Writer) error {
+	dir := filepath.Dir(path)
+	if err := config.EnsurePrivateDir(dir); err != nil {
+		return err
+	}
+	for _, p := range []string{path, filepath.Join(dir, "auth.json"), filepath.Join(dir, "store.key")} {
+		if _, err := os.Lstat(p); err == nil {
+			return fmt.Errorf("refusing to overwrite existing file %s (delete it first only if you have a private backup)", p)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+
+	reader := bufio.NewReader(in)
+	terminal, isFile := in.(*os.File)
+	tty := isFile && term.IsTerminal(int(terminal.Fd()))
+	if !tty {
+		fmt.Fprintln(out, "Reading answers from stdin (non-interactive); each secret is read as one line and never echoed.")
+	}
+
+	var inputErr error
+	ask := func(prompt string, hidden bool) string {
+		if inputErr != nil {
+			return ""
+		}
+		fmt.Fprint(out, prompt, " ")
+		if hidden && tty {
+			var b []byte
+			b, inputErr = term.ReadPassword(int(terminal.Fd()))
+			fmt.Fprintln(out)
+			return strings.TrimRight(string(b), "\r\n")
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil && !(errors.Is(err, io.EOF) && len(line) > 0) {
+			inputErr = err
+			return ""
+		}
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if hidden {
+			return line
+		}
+		return strings.TrimSpace(line)
+	}
+	// askValidated re-asks on a terminal when the answer is rejected; with
+	// piped stdin a rejected answer aborts the run so scripted input stays
+	// deterministic.
+	askValidated := func(prompt string, hidden bool, validate func(string) error) string {
+		for {
+			answer := ask(prompt, hidden)
+			if inputErr != nil {
+				return ""
+			}
+			if err := validate(answer); err != nil {
+				if !tty {
+					inputErr = fmt.Errorf("invalid answer to %q: %w", prompt, err)
+					return ""
+				}
+				fmt.Fprintln(out, "  invalid:", err)
+				continue
+			}
+			return answer
+		}
+	}
+	nonEmpty := func(what string) func(string) error {
+		return func(answer string) error {
+			if answer == "" {
+				return fmt.Errorf("%s must not be empty", what)
+			}
+			return nil
+		}
+	}
+	askYesNo := func(prompt string, defaultYes bool) bool {
+		fallback := defaultYes
+		for {
+			answer := strings.ToLower(ask(prompt, false))
+			if inputErr != nil {
+				return false
+			}
+			switch answer {
+			case "":
+				return fallback
+			case "y", "yes":
+				return true
+			case "n", "no":
+				return false
+			}
+			if !tty {
+				inputErr = fmt.Errorf("invalid answer to %q: expected yes or no", prompt)
+				return false
+			}
+			fmt.Fprintln(out, "  invalid: answer 'yes' or 'no'")
+		}
+	}
+
+	fmt.Fprintln(out, "This wizard writes a new Upyard configuration with private files next to it.")
+	fmt.Fprintln(out, "The data directory must be owned by you with mode 0700 (a missing one is created that way).")
+	fmt.Fprintln(out, "Tip: give the wizard its own directory, e.g. -config ./upyard-data/config.json, instead of a shared one.")
+	fmt.Fprintln(out, "Nothing is overwritten: an existing config, auth store or store key stops the setup.")
+
+	listenAddr := askValidated("Listen address [127.0.0.1:8080] (use 0.0.0.0:8080 inside Docker):", false, func(answer string) error {
+		if answer == "" {
+			return nil
+		}
+		host, portStr, err := net.SplitHostPort(answer)
+		if err != nil || host == "" {
+			return errors.New("expected host:port, for example 127.0.0.1:8080 or 0.0.0.0:8080")
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return errors.New("port must be 1-65535")
+		}
+		return nil
+	})
+	if listenAddr == "" {
+		listenAddr = config.DefaultListenAddr
+	}
+
+	cookieSecure := true
+	if !askYesNo("Served over HTTPS or localhost?", true) {
+		cookieSecure = false
+		fmt.Fprintln(out, "  cookie_secure stays disabled; session cookies travel unencrypted, which suits only plain-HTTP LAN setups.")
+	}
+
+	updateCheck := askYesNo("Enable automatic update checks (contacts api.github.com at most once a day)?", false)
+
+	instances := []map[string]any{}
+	files := map[string][]byte{}
+	seenNames := map[string]struct{}{}
+	for {
+		inst, keyFile, keyData, err := askInstance(ask, askValidated, nonEmpty, askYesNo, &inputErr, len(instances)+1, out)
+		if err != nil {
+			return err
+		}
+		if inputErr != nil {
+			return inputErr
+		}
+		if _, dup := seenNames[fmt.Sprint(inst["name"])]; dup {
+			return fmt.Errorf("duplicate instance name %q", inst["name"])
+		}
+		seenNames[fmt.Sprint(inst["name"])] = struct{}{}
+		instances = append(instances, inst)
+		if keyFile != "" {
+			files[keyFile] = keyData
+		}
+		if !askYesNo("Add another instance?", false) {
+			break
+		}
+	}
+
+	user := askValidated("Admin username [admin] (letters, digits, . _ -):", false, func(answer string) error {
+		if answer == "" {
+			return nil
+		}
+		return authstore.ValidateUsername(answer)
+	})
+	if user == "" {
+		user = config.DefaultAuthUsername
+	}
+	password := askValidated("Admin password (input hidden):", true, func(answer string) error {
+		if answer == "" {
+			return errors.New("password must not be empty")
+		}
+		if len(answer) > auth.MaxPasswordBytes {
+			return fmt.Errorf("password exceeds maximum length of %d bytes", auth.MaxPasswordBytes)
+		}
+		return nil
+	})
+	confirm := ask("Confirm admin password (input hidden):", true)
+	if inputErr != nil {
+		return inputErr
+	}
+	if password != confirm {
+		return errors.New("passwords do not match")
+	}
+
+	hash, err := initHashPassword(password)
+	if err != nil {
+		return err
+	}
+	doc, err := authstore.NewSeedDocument(user, secret.New(hash))
+	if err != nil {
+		return err
+	}
+	files["auth.json"], err = authstore.Encode(doc)
+	if err != nil {
+		return err
+	}
+	key := make([]byte, auth.StoreKeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	files["store.key"] = []byte(hex.EncodeToString(key))
+
+	raw := map[string]any{
+		"listen_addr": listenAddr,
+		"auth": map[string]any{
+			"mode":           "password",
+			"username":       user,
+			"store_file":     "auth.json",
+			"store_key_file": "store.key",
+			"cookie_secure":  cookieSecure,
+		},
+		"instances": instances,
+	}
+	if updateCheck {
+		raw["update_check"] = true
+	}
+	data, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	// Publish the private files first (the config loader requires referenced
+	// files such as auth.store_file to exist), then validate with the exact
+	// loader used at startup — file permissions, TLS settings, API key
+	// references and the seeded auth store must all hold — and only then
+	// publish the config itself so a crash or validation failure never leaves
+	// a config that points at missing files. On failure, roll back only files
+	// created by this invocation.
+	var created []string
+	defer func() {
+		for _, p := range created {
+			_ = os.Remove(p)
+		}
+	}()
+	for name, body := range files {
+		p := filepath.Join(dir, name)
+		if err := publish(p, body); err != nil {
+			return err
+		}
+		created = append(created, p)
+	}
+	if _, err := config.LoadBytes(data, dir, nil); err != nil {
+		return fmt.Errorf("generated configuration is invalid: %w", err)
+	}
+	if err := publish(path, append(data, '\n')); err != nil {
+		return err
+	}
+	created = nil
+	return nil
+}
+
+// askInstance collects one instance's settings. It returns the instance config
+// object plus, in file mode, the API key file name and contents to write next
+// to the config (env mode stores only the variable name in the instance).
+func askInstance(
+	ask func(string, bool) string,
+	askValidated func(string, bool, func(string) error) string,
+	nonEmpty func(string) func(string) error,
+	askYesNo func(string, bool) bool,
+	inputErr *error,
+	num int,
+	out io.Writer,
+) (map[string]any, string, []byte, error) {
+	name := askValidated("Instance name:", false, func(answer string) error {
+		if len(answer) == 0 || len(answer) > 64 {
+			return errors.New("name must be 1-64 characters")
+		}
+		for _, r := range answer {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			default:
+				return errors.New("name must match [A-Za-z0-9._-]")
+			}
+		}
+		return nil
+	})
+
+	allowHTTP := false
+	var rawURL string
+	for {
+		// Both schemes parse here; plain HTTP additionally requires the
+		// explicit consent below so the wizard can explain the risk first.
+		rawURL = askValidated("Kuma URL (https://host[:port]):", false, func(answer string) error {
+			_, err := config.ValidateOriginURL(answer, true)
+			return err
+		})
+		if *inputErr != nil || !strings.HasPrefix(strings.ToLower(rawURL), "http://") {
+			break
+		}
+		if askYesNo("Plain HTTP exposes the API key on the network. Allow HTTP for this instance?", false) {
+			allowHTTP = true
+			break
+		}
+		fmt.Fprintln(out, "  keep TLS: use an https:// URL, or allow HTTP explicitly.")
+	}
+	if *inputErr != nil {
+		return nil, "", nil, *inputErr
+	}
+
+	keyFile := ""
+	envName := ""
+	var keyData []byte
+	mode := strings.ToLower(askValidated("Store the API key in a private file or an environment variable? [file/env]:", false, func(answer string) error {
+		if answer == "" {
+			return nil
+		}
+		if answer != "file" && answer != "env" {
+			return errors.New("answer 'file' or 'env'")
+		}
+		return nil
+	}))
+	if mode == "" {
+		mode = "file"
+	}
+	switch mode {
+	case "file":
+		key := askValidated("Kuma API key (input hidden):", true, nonEmpty("API key"))
+		keyFile = fmt.Sprintf("kuma-%d.key", num)
+		keyData = []byte(key + "\n")
+	case "env":
+		envName = askValidated("Name of the environment variable holding the key:", false, func(answer string) error {
+			if answer == "" {
+				return errors.New("environment variable name must not be empty")
+			}
+			if _, ok := os.LookupEnv(answer); !ok {
+				return fmt.Errorf("environment variable %q is not set", answer)
+			}
+			if strings.TrimSpace(os.Getenv(answer)) == "" {
+				return fmt.Errorf("environment variable %q is empty", answer)
+			}
+			return nil
+		})
+	}
+
+	linkURL := askValidated("Browser link_url (optional, blank to use the URL):", false, validLinkURL)
+
+	inst := map[string]any{"name": name, "url": rawURL}
+	if allowHTTP {
+		inst["allow_http"] = true
+	}
+	if keyFile != "" {
+		inst["api_key_file"] = keyFile
+	} else {
+		inst["api_key_env"] = envName
+	}
+	if linkURL != "" {
+		inst["link_url"] = linkURL
+	}
+
+	if !allowHTTP {
+		if ca := ask("Private CA file for this instance (blank for system trust):", false); ca != "" {
+			inst["ca_file"] = ca
+		} else if pin := askValidated("tls_fingerprint_sha256 certificate pin (optional, blank to skip):", false, func(answer string) error {
+			if answer == "" {
+				return nil
+			}
+			if _, err := httpclient.ParseFingerprint(answer); err != nil {
+				return err
+			}
+			return nil
+		}); pin != "" {
+			inst["tls_fingerprint_sha256"] = pin
+		} else if askYesNo("Last resort: tls_skip_verify disables TLS verification and lets an attacker steal the API key. Disable verification?", false) {
+			inst["tls_skip_verify"] = true
+			fmt.Fprintln(out, "  warning: this instance will be flagged 'TLS not verified'.")
+		}
+	}
+	return inst, keyFile, keyData, nil
+}
+
+// validLinkURL mirrors the link_url rules of the config loader: an absolute
+// http(s) URL with a host and no userinfo, query or fragment (a path such as
+// /kuma is allowed).
+func validLinkURL(answer string) error {
+	if answer == "" {
+		return nil
+	}
+	u, err := url.Parse(answer)
+	if err != nil || u.User != nil || u.Hostname() == "" || u.Opaque != "" {
+		return errors.New("link_url must be an absolute http(s) URL without credentials, query or fragment")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("link_url must start with http:// or https://")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return errors.New("link_url must not contain a query string or fragment")
+	}
+	return nil
+}
