@@ -25,7 +25,7 @@ When `update_check` is left at its default `false`, all outbound network request
 
 ## Security Architecture
 
-See [docs/security.md](docs/security.md) for the full threat model, read-only design guarantees, authentication modes, secret handling rules, MCP protections, and container hardening guidance.
+See [docs/security.md](docs/security.md) for the full threat model, read-only design, authentication modes, secret handling rules, MCP protections, and container hardening guidance.
 
 ## Support
 

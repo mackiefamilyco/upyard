@@ -8,9 +8,9 @@
 
 ## Deferred to v0.1.1
 
-- [ ] `upyard init` directory checks: `internal/config/quick.go` currently checks only the final directory component; also evaluate symlinks in parent folders.
-- [ ] `upyard init` rollback: `cmd/upyard/init.go` records and removes files and directories by path; make sure rollback removes only entries created by the same run if another process creates or replaces a path concurrently.
-- [ ] CSRF: `internal/auth/csrf.go` allows a request with a missing Origin, or an Origin with the opposite scheme for the same host, when the CSRF token is valid; decide whether to require Origin for browser requests and compare against an explicitly configured public origin.
+- [ ] Further harden `upyard init` directory checks.
+- [ ] Further harden `upyard init` rollback.
+- [ ] Review and further harden CSRF protection.
 
 ## Wizard Docker auth store (v0.1.0)
 
@@ -126,7 +126,7 @@
 - [x] `LICENSE`, `SECURITY.md`, `README.md`, `CHANGELOG.md`, `docs/configuration.md`, `docs/install.md`, `docs/mcp.md`, `docs/security.md`, and `docs/ci.md`
 
 ## Release 0 Review Hardening (Completed)
-- [x] Fixed plain-HTTP loopback login with `cookie_secure: true` (`CheckSameOrigin` accepts `http`/`https` matching exact `Host`, rejecting cross-site/cross-port origins)
+- [x] Fixed plain-HTTP loopback login with `cookie_secure: true` (`CheckSameOrigin` rejects cross-site/cross-port origins)
 - [x] Atomic pre-verification rate-limit reservation (`LoginLimiter.Reserve`) and global Argon2id concurrency semaphore (`3` concurrent)
 - [x] Fail-closed TLS / `behind_tls_proxy` requirement on non-loopback dedicated `mcp.listen_addr` plus per-IP failed bearer token throttling
 - [x] Rejected prefix-length-0 wildcard CIDRs (`0.0.0.0/0`, `::/0`) in `trusted_proxy` mode

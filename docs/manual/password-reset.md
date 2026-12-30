@@ -139,14 +139,11 @@ Setup directories created by pre-release builds predate `-data-dir`: their `conf
 docker compose stop upyard
 ```
 
-2. If your Compose file is older and does not mount the data directory, edit `compose.yml` and add this entry to the existing `services.upyard.volumes` list, keeping the read-only `./config` mount:
+2. If your Compose file is older and does not mount the data directory, edit `compose.yml`. Find the existing `volumes:` list under `services:` → `upyard:` and add only this one line at the end of that list, at the same indentation as the other items that start with `-` (six spaces in the wizard's Compose file). Keep the existing `volumes:` line and the read-only `./config` mount; do not add a second `volumes:` key:
 
-```yaml
-services:
-  upyard:
-    volumes:
-      - ./data:/var/lib/upyard
-```
+   ```yaml
+         - ./data:/var/lib/upyard
+   ```
 
    If that file already has a writable mount of `./data` at `/var/lib/upyard`, leave it as it is. If a different mount uses `/var/lib/upyard`, stop and resolve the conflict. **Do not start Upyard yet.**
 

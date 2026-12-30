@@ -4,7 +4,8 @@
 
 ### Docker wizard documentation
 
-- Added `deploy/compose.wizard.yml`, a Compose file for wizard-generated configurations that mounts only `./config` (read-only) and `./data` (writable), plus a matching hardened `docker run -d --name upyard` command. Every wizard page now explains how to start Upyard and sign in; `deploy/compose.example.yml` remains unchanged for manually written configurations.
+- Clarified how to edit private Docker configuration, turn on passkeys after the wizard, verify restored backups, and choose a deployment directory.
+- Added `deploy/compose.wizard.yml`, a Compose file for wizard-generated configurations that mounts only `./config` (read-only) and `./data` (writable), plus a matching hardened `docker run -d --name upyard` command. Every wizard page now explains how to start Upyard and sign in; `deploy/compose.example.yml` remains available for manually written configurations.
 - The scripted wizard examples now read secrets from hidden prompts and use a temporary `0600` answer file that is deleted afterwards.
 - `upyard init -data-dir` now refuses, without changing anything, when an auth store already exists beside the config.
 - Moving a pre-release auth store now tells users to add the data mount first, checks all destination files before changing anything, and starts Upyard only after a successful move.

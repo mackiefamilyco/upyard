@@ -23,7 +23,7 @@ You need one **Uptime Kuma API key per instance** you want to poll:
 
 To use the setup wizard, go directly to [Running the wizard inside the container](#running-the-wizard-inside-the-container), which has its own Compose file. For a manually written configuration, use the example Compose file from the repository: [`deploy/compose.example.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.example.yml).
 
-1. Copy `deploy/compose.example.yml` to `compose.yml` in a new deployment directory, and copy [`config.example.json`](https://github.com/mackiefamilyco/upyard/blob/main/config.example.json) to `config.json` next to it.
+1. Copy `deploy/compose.example.yml` to `compose.yml` in a new deployment directory outside the repository, and copy [`config.example.json`](https://github.com/mackiefamilyco/upyard/blob/main/config.example.json) to `config.json` next to it.
 2. Replace `<DIGEST>` with the 64-hex-character signed index digest from the release notes (see [Verify the image](upgrades.md#verify-the-image) to verify the signature).
 3. Prepare the bind directories as UID/GID `65532:65532` with files `0400` and the data directory `0700` (a helper command is in the [install guide](../install.md#configured-deployment)).
 4. Prepare `secrets/password.hash`, `secrets/store.key` (one per deployment, never regenerated), and one `secrets/<name>.key` per instance; the setup script in the install guide creates all of these for you.
@@ -45,7 +45,7 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
 
 Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted config directory, writes `auth.json` into the writable data mount, and never overwrites existing files. For a scripted run use `-i` instead of `-it` and use the hidden prompts or a private answer file; see [First-run wizard](init-wizard.md#scripted-in-docker). The auth store stays writable for the running server (forced password change, passkeys, TOTP, per-user time zones) and for the recovery commands, while the config directory mount remains read-only.
 
-If the wizard reports that some instances failed their first check, it has still saved the configuration. Fix the URL, API key or TLS settings in `./config`, then run this check from the deployment directory before continuing to the start steps below:
+If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
@@ -120,6 +120,8 @@ docker run -d --name upyard --restart unless-stopped \
 ```
 
 Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](backup-restore.md).
+
+The wizard leaves passkeys off. To turn them on, follow [Passkeys](../passkeys.md#configuration). For Docker, add the passkey settings to the existing `auth` object in `./config/config.json` with `sudoedit config/config.json`, and keep your existing `auth.store_file` value (`/var/lib/upyard/auth.json` in the Docker wizard setup) instead of copying the path from the example.
 
 ### Quick start without a config file
 

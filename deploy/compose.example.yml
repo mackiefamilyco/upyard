@@ -1,6 +1,6 @@
 # For manually written configurations (./config.json + ./secrets).
 # For wizard-generated configurations use deploy/compose.wizard.yml instead.
-# Run Compose from the checkout root after copying this file there as compose.yml.
+# Copy this file as compose.yml into a new deployment directory outside the repository and run Compose there.
 # Prepare all bind sources first (UID 65532, files 0400, data 0700).
 # Run docker compose up -d. For a source build see docs/install.md#build-from-source.
 # See docs/install.md for the directory-mount setup for first-time users.

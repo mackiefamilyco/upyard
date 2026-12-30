@@ -44,6 +44,8 @@ Run these in Bash from the deployment directory. The archive is written to the *
 
 **Compose:**
 
+> **Keep this archive private.** It contains your Uptime Kuma API keys, `store.key`, and password hashes.
+
 ```bash
 (
 set -e
@@ -63,7 +65,7 @@ docker compose start
 
 If the backup fails after stopping Upyard, the service remains stopped. Resolve the error (remove the incomplete archive only if needed) and retry, or start the original service again.
 
-Restore into a **new empty directory**, with the old deployment still stopped:
+Restore into a **new empty directory**, with the old deployment still stopped. Create a private directory for the restored files with `mkdir -m 700`. The archive is private because it contains your Uptime Kuma API keys, `store.key`, and password hashes. Run the following command:
 
 ```bash
 (
@@ -78,6 +80,8 @@ docker compose up -d
 ```
 
 **Standalone Docker:**
+
+> **Keep this archive private.** It contains your Uptime Kuma API keys, `store.key`, and password hashes.
 
 ```bash
 (
@@ -96,7 +100,7 @@ docker start upyard
 )
 ```
 
-To restore the standalone deployment, stop and rename the old container so the restored one can use the name `upyard`, then extract into a **new empty directory**:
+To restore the standalone deployment, stop and rename the old container so the restored one can use the name `upyard`, then extract into a **new empty directory**. Create a private directory for the restored files with `mkdir -m 700`. The archive is private because it contains your Uptime Kuma API keys, `store.key`, and password hashes. Run the following command:
 
 ```bash
 (
@@ -139,6 +143,24 @@ docker run --rm -i --network none -v upyard-restored:/v "$helper_image" \
 
 Then start a new container with `upyard-restored:/quickstart` (new name, saved environment). Verify login and `check --quick-start` before retiring the original volume. The full script — including how to recover a lost quick-start password — is in the [install guide](../install.md#backup-and-restore) and [operator recovery](../recovery.md#quick-start-volumes).
 
+In later backup and [recovery](password-reset.md#quick-start-volumes) commands, use your new container name wherever a command names the container `upyard`, and use `upyard-restored:/quickstart` wherever it mounts `upyard-data:/quickstart`. Otherwise those commands act on the original container or volume.
+
 ## Verifying a backup
 
-Periodically confirm a backup actually restores: extract to a scratch directory, run `upyard check -config <restored>/config.json`, and confirm the audit log and auth store are present with the expected ownership and modes. A backup you have not restored is a hypothesis.
+Periodically confirm a backup actually restores: extract it into a new private scratch directory and confirm the audit log and auth store are present with the expected ownership and modes. A backup you have not restored is a hypothesis.
+
+Backups of Docker deployments that store their configuration in `./config` put the configuration at `<restored>/config/config.json`. The restored `config` and `data` directories are private (mode `0700`) and owned by UID `65532`. Keep that ownership and those permissions, and run the check in a container as the same user. Replace `/path/to/restored` with the absolute path of the scratch directory:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+RESTORED=/path/to/restored
+sudo ls -la "$RESTORED" "$RESTORED/config" "$RESTORED/data"
+docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --mount type=bind,source="$RESTORED/config",target=/etc/upyard,readonly \
+  --mount type=bind,source="$RESTORED/data",target=/var/lib/upyard,readonly \
+  "$IMAGE" check -config /etc/upyard/config.json
+```
+
+If the backup also contains `secrets`, add `--mount type=bind,source="$RESTORED/secrets",target=/run/secrets,readonly` before `$IMAGE`.
+
+For a plain-binary backup, run `upyard check -config <restored>/etc/upyard/config.json` as the service user, adjusting the extracted path if you used a different one. For a quick-start backup, check the restored volume as described above.

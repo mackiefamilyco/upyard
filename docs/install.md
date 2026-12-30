@@ -146,7 +146,7 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
 
 Keep `-it` on that command for interactive use: the wizard reads the Uptime Kuma API key and the admin password as hidden input, which needs a terminal (`-t`). For scripted runs use `-i` without `-t` and supply the answers through the hidden prompts or a private answer file; see [Scripted in Docker](manual/init-wizard.md#scripted-in-docker) for a complete example.
 
-If the wizard reports that some instances failed their first check, it has still saved the configuration. Fix the URL, API key or TLS settings in `./config`, then run this check from the deployment directory before continuing to the start steps below:
+If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
@@ -221,6 +221,8 @@ docker run -d --name upyard --restart unless-stopped \
 ```
 
 Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](manual/backup-restore.md).
+
+The wizard leaves passkeys off. To turn them on, follow [Passkeys](passkeys.md#configuration). For Docker, add the passkey settings to the existing `auth` object in `./config/config.json` with `sudoedit config/config.json`, and keep your existing `auth.store_file` value (`/var/lib/upyard/auth.json` in the Docker wizard setup) instead of copying the path from the example.
 
 #### Manual Docker setup
 
@@ -344,7 +346,7 @@ docker compose logs --tail 30 upyard
 
 Open <http://localhost:8080> and sign in as `admin`. Directory mounts let `docker compose run --rm upyard hash-password` work before any files exist. The pipeline adds `-T` to keep the hash separate from terminal output.
 
-The two-instance example requires a repository checkout. In a fresh checkout, copy `deploy/compose.example.yml` to the repository root as `compose.yml` beside `config.json` copied from `config.example.json`. Prepare its individual files first, including `secrets/prod-kuma.key` and `secrets/eu-kuma.key`, with UID/GID `65532:65532`, files `0400` and data directory `0700`. Replace `<DIGEST>` and run `docker compose up -d` there.
+For the two-instance example, copy `deploy/compose.example.yml` as `compose.yml` and `config.example.json` as `config.json` into a new deployment directory outside the repository. Prepare its individual files there first, including `secrets/prod-kuma.key` and `secrets/eu-kuma.key`, with UID/GID `65532:65532`, files `0400` and data directory `0700`. Replace `<DIGEST>` and run `docker compose up -d` from that deployment directory; all paths in this Compose file are relative to it.
 
 #### Rotate a Compose secret
 
@@ -431,6 +433,8 @@ docker run --rm -i --network none -v upyard-restored:/v "$helper_image" sh -ec '
 ```
 
 Repeat the detached run with `upyard-restored:/quickstart`, a new container name and the saved environment. Verify login and `check --quick-start` before retiring the original.
+
+In later backup and [recovery](manual/password-reset.md#quick-start-volumes) commands, use your new container name wherever a command names the container `upyard`, and use `upyard-restored:/quickstart` wherever it mounts `upyard-data:/quickstart`. Otherwise those commands act on the original container or volume.
 
 ### Container Health Checks
 

@@ -53,7 +53,7 @@ Follow the [binary installation guide](docs/install.md#option-1-build-and-run-th
 sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 ```
 
-For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends:
+For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends. A forced kill, a power loss, closing the terminal, or a termination signal (SIGTERM) while setup is running can prevent cleanup; if any of these happens, check the temporary directory (usually `/tmp`) and delete the leftover temporary file.Use this block:
 
 ```bash
 (
@@ -139,7 +139,7 @@ For a scripted run use `-i` without `-t` and use the hidden prompts or a private
 
 The generated config references `store.key` and the API key files relatively, next to itself, and the auth store by its absolute `-data-dir` path.
 
-If the wizard reports that some instances failed their first check, it has still saved the configuration. Fix the URL, API key or TLS settings in `./config`, then run this check from the deployment directory before continuing to the start steps below:
+If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
@@ -214,6 +214,8 @@ docker run -d --name upyard --restart unless-stopped \
 ```
 
 Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](docs/manual/backup-restore.md).
+
+The wizard leaves passkeys off. To turn them on, follow [Passkeys](docs/passkeys.md#configuration). For Docker, add the passkey settings to the existing `auth` object in `./config/config.json` with `sudoedit config/config.json`, and keep your existing `auth.store_file` value (`/var/lib/upyard/auth.json` in the Docker wizard setup) instead of copying the path from the example.
 
 For a standalone password hash, pipe one password line from a secret manager into this command and redirect the result to a private file.
 

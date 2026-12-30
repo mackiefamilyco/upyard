@@ -29,7 +29,7 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
 
 Replace `<DIGEST>` with the digest from the release notes. Keep `-it`: the hidden API-key and password prompts need a terminal (`-t`). Answer `0.0.0.0:8080` for the listen address so the published port works. The files land in `./config` and `./data` on the host; mount `config` read-only at `/etc/upyard` and `data` read-write at `/var/lib/upyard` for `serve` (see [Start Upyard after the wizard](installation.md#start-upyard-after-the-wizard)). Because the auth store already lives on the writable `./data` mount, the running server and the `docker compose exec` recovery commands can save password changes, passkeys, TOTP, recovery codes and per-user time zones with no further changes.
 
-If the wizard reports that some instances failed their first check, it has still saved the configuration. Fix the URL, API key or TLS settings in `./config`, then run this check from the deployment directory before continuing to the start steps below:
+If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
@@ -105,6 +105,8 @@ docker run -d --name upyard --restart unless-stopped \
 
 Open <http://localhost:8080> and sign in with the username and password you chose in the wizard (`admin` by default). If the page does not open, check `docker compose logs --tail 30 upyard` (Compose) or `docker logs --tail 30 upyard` (standalone Docker). Then read [Backup & restore](backup-restore.md).
 
+The wizard leaves passkeys off. To turn them on, follow [Passkeys](../passkeys.md#configuration). For Docker, add the passkey settings to the existing `auth` object in `./config/config.json` with `sudoedit config/config.json`, and keep your existing `auth.store_file` value (`/var/lib/upyard/auth.json` in the Docker wizard setup) instead of copying the path from the example.
+
 ## What it asks
 
 In prompt order:
@@ -133,6 +135,8 @@ All files are written with mode `0600`. `config.json`, `store.key` and the `kuma
 | `store.key` | next to `-config` | New random 32-byte key (hex) used to encrypt TOTP secrets at rest |
 | `kuma-N.key` | next to `-config` | One file per instance when you chose file-based API keys |
 
+The generated `config.json` leaves passkeys off. To turn them on, add the settings described in [Passkeys](../passkeys.md#configuration) to its existing `auth` object. Docker users should keep the existing `auth.store_file` path (`/var/lib/upyard/auth.json` when the wizard used `-data-dir /var/lib/upyard`); the examples on that page use other paths.
+
 Safety properties:
 
 - **Private data directories** — before writing anything, the directory holding the config and (with `-data-dir`) the data directory must each be a real directory owned by the running user with mode `0700` (a missing one is created that way). A symlink — even a dangling one, even addressed with a trailing slash — a directory owned by another user, or a looser mode such as `0755`/`0777` stops the setup with the exact `chmod 0700` / `chown` / `mkdir` fix. The wizard never modifies, re-permissions, or deletes an existing directory or its contents.
@@ -145,7 +149,7 @@ Safety properties:
 
 When stdin is not a terminal, the wizard reads each answer as one line in prompt order — secrets included, never echoed, never taken from argv.
 
-Edit the non-secret answers (such as the Uptime Kuma URL) before running these commands in **Bash**. Do **not** type secrets into the commands themselves: interactive shells can save that text in shell history. The blocks below read the API key and password from hidden terminal prompts, write them to a temporary file with mode `0600`, and delete that file when the block ends, whether setup succeeds or fails. A forced kill or power loss can prevent cleanup; if that happens, delete the leftover temporary file.
+Edit the non-secret answers (such as the Uptime Kuma URL) before running these commands in **Bash**. Do **not** type secrets into the commands themselves: interactive shells can save that text in shell history. The blocks below read the API key and password from hidden terminal prompts, write them to a temporary file with mode `0600`, and delete that file when the block ends, whether setup succeeds or fails. A forced kill, a power loss, closing the terminal, or a termination signal (SIGTERM) while setup is running can prevent cleanup; if any of these happens, check the temporary directory (usually `/tmp`) and delete the leftover temporary file.
 
 For fully unattended automation, have your secret manager or automation system create a `0600` file containing the same answers in the same order, redirect that file into the wizard, and delete it afterwards.
 
@@ -179,7 +183,7 @@ For fully unattended automation, have your secret manager or automation system c
 )
 ```
 
-The blank line is the default `file` key mode; the three blank answers after the key are the empty `link_url`, empty CA file, and skipped pin. A rejected answer aborts the run (after printing the validation error), so scripted input stays deterministic — keep answers in exact prompt order.
+The empty answer before the API key selects the default `file` key mode; the three empty answers after the key are the empty `link_url`, empty CA file, and skipped pin. A rejected answer aborts the run (after printing the validation error), so scripted input stays deterministic — keep answers in exact prompt order.
 
 ### Scripted in Docker
 

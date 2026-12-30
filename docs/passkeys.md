@@ -82,6 +82,8 @@ With **no** `public_url` and no explicit `rp_id`/`rp_origins`, passkeys run in *
 | `auth.passkeys.rp_origins` | yes, unless derived | Non-empty list of exact full origins (`scheme://host[:port]`, no path/query/userinfo). Must be `https://`, except `http://localhost`, `http://127.0.0.1`, and `http://[::1]`. Every origin's host must equal `rp_id` or be a subdomain of `rp_id`. |
 | `auth.passkeys.rp_display_name` | no | Display name shown in browser passkey prompts (defaults to `"Upyard"`, max 64 characters). |
 
+> **Docker wizard users:** keep the `auth.store_file` path that the wizard wrote (`/var/lib/upyard/auth.json` with `-data-dir /var/lib/upyard`) and add only the passkey settings to the existing `auth` object. You do not need another mount.
+
 > **Docker note:** Because registering a passkey and updating authenticator sign counts write atomically to `auth.store_file` (creating a backup in the same directory), mount a dedicated writable auth directory (for example `./auth:/var/lib/upyard/auth`, mode `0700`, owned by UID/GID `65532:65532`) and point `auth.store_file` to `/var/lib/upyard/auth/auth.json` while keeping the container root filesystem `read_only: true`.
 
 ## Registering & Managing Passkeys
