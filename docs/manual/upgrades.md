@@ -19,7 +19,7 @@ When enabled, the server queries the public GitHub releases API for `mackiefamil
 Signed-in **admin** users see a dismissible "vX.Y.Z available" banner when a newer stable release exists. The banner's **Dismiss** hides it only for the current page; it reappears on the next page load while a newer release stays cached.
 
 !!! quote "Privacy"
-    Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+    Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default).
 
 ## Upgrading
 

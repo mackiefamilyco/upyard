@@ -4,7 +4,7 @@
 Yes. Outbound traffic to Uptime Kuma is `GET /metrics` only, enforced structurally: no other method, path, or redirect is possible, and nothing is ever written back to Uptime Kuma. The MCP server is read-only as well.
 
 **Does Upyard send telemetry?**
-No. Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check (which is off by default). There are no CDNs, remote fonts, analytics, or third-party scripts; the dashboard assets are embedded in the binary.
+No. Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default). There are no CDNs, remote fonts, analytics, or third-party scripts; the dashboard assets are embedded in the binary.
 
 **How many Uptime Kuma instances can I combine?**
 One or more — each instance becomes a filterable group in one dashboard, with its own API key and optional TLS settings.
@@ -16,7 +16,7 @@ Uptime Kuma rate-limits `/metrics` to about 60 requests per minute; the 60 s def
 Instances that expose the Prometheus `/metrics` endpoint with an API key. Note that on Uptime Kuma v2 the first API key disables username/password access to `/metrics`, and on v3 `/metrics` is off until enabled in Uptime Kuma settings.
 
 **Can Upyard alert me when a monitor goes down?**
-The dashboard offers opt-in desktop notifications while a tab is open (see [Notifications](notifications.md)). For real alerting use Uptime Kuma's own notification channels — Upyard is a read-only view, not an alerting pipeline.
+The dashboard offers opt-in desktop notifications while a tab is open (see [Notifications](notifications.md)). Optionally, v0.2.0 can also send up/down messages to Discord or ntfy; see [Webhook alerts](../alerts.md). It is off by default and shouldn't be your only alerting, because Upyard can't alert if it or its host is down. For real alerting use Uptime Kuma's own notification channels.
 
 **Does Upyard store monitor history?**
 Only in memory: `history_length` samples per monitor (default 60) for the heartbeat bars. No monitor data is written to disk; the only disk writes are append-only audit log entries and auth store updates.

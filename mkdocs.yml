@@ -78,6 +78,7 @@ nav:
       - Two-factor authentication: two-factor.md
       - Operator recovery: recovery.md
       - Read-only MCP server: mcp.md
+      - Webhook alerts: alerts.md
   - Reference:
       - Configuration reference: configuration.md
       - Security model: security.md

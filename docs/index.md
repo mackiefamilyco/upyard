@@ -2,7 +2,7 @@
 
 **Upyard™ by SteadyHarden™** is a free, open-source, self-hosted, **read-only** dashboard that combines several [Uptime Kuma](https://github.com/louislam/uptime-kuma) instances into one view. It ships as a single static binary or a hardened, non-root container image, polls each instance's Prometheus `/metrics` endpoint with an API key, and never writes to Uptime Kuma.
 
-Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check. Update checks are off by default, and Upyard sends nothing to api.github.com unless update_check is enabled.
+Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default). Update checks and alerts are both off by default, and Upyard sends nothing to api.github.com or to any alert destination unless you enable them.
 
 This documentation describes Upyard v0.1.0, an early release. Upyard is community-supported via [GitHub issues](https://github.com/mackiefamilyco/upyard/issues), with no SLA or guaranteed response time. It is provided under the [MIT License](https://github.com/mackiefamilyco/upyard/blob/main/LICENSE), "as is", without warranty of any kind. This manual covers setup, day-to-day operation, deeper guides, and reference material:
 

@@ -19,9 +19,9 @@ Please include:
 
 ## Telemetry and Network Privacy
 
-Upyard collects **no telemetry**, analytics, crash reports, or usage metrics and never phones home. Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+Upyard collects **no telemetry**, analytics, crash reports, or usage metrics and never phones home. Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default).
 
-When `update_check` is left at its default `false`, all outbound network requests go strictly to the Uptime Kuma instances explicitly configured by the operator (using `GET /metrics` only). When an operator explicitly sets `update_check: true`, Upyard additionally checks the public GitHub releases API for this repository at most once every 24 hours, identifies itself with a plain `upyard/<version>` User-Agent, caches the result in memory, fails silently, and sends no other data.
+When `update_check` and `alerts.enabled` are both left at their default `false`, all outbound network requests go strictly to the Uptime Kuma instances explicitly configured by the operator (using `GET /metrics` only). When an operator explicitly sets `update_check: true`, Upyard additionally checks the public GitHub releases API for this repository at most once every 24 hours, identifies itself with a plain `upyard/<version>` User-Agent, caches the result in memory, fails silently, and sends no other data. When an operator enables `alerts` (off by default), Upyard also sends up/down messages (instance name, monitor name unless disabled, state and time) to the Discord or ntfy destinations the operator configured, with a separate POST-only client. Those names go to a third party and may contain hostnames. See [docs/alerts.md](docs/alerts.md).
 
 ## Security Architecture
 

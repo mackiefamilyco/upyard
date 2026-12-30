@@ -4,9 +4,9 @@ This document summarizes the security design and operational assumptions of **Up
 
 ## Security Design
 
-Upyard sends no telemetry; it stores your data only on your server, and returns it only to your browsers and any MCP clients you connect.
+Upyard sends no telemetry; it stores your data only on your server, and returns it only to your browsers and any MCP clients you connect. The one exception is the optional webhook alerts (off by default), which send instance and monitor names to the Discord or ntfy destinations you configure.
 
-The server polls configured instances with `GET /metrics`. The optional healthcheck command calls the local `/healthz` endpoint. With the operator-opt-in `update_check` (off by default), Upyard also checks `api.github.com` for newer releases at most once every 24 hours. Upyard embeds its web assets. Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check. Footer links open only on activation. Upyard disables DNS prefetch and includes no preconnect or prefetch hints.
+The server polls configured instances with `GET /metrics`. The optional healthcheck command calls the local `/healthz` endpoint. With the operator-opt-in `update_check` (off by default), Upyard also checks `api.github.com` for newer releases at most once every 24 hours. Upyard embeds its web assets. Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default). Footer links open only on activation. Upyard disables DNS prefetch and includes no preconnect or prefetch hints.
 
 Uptime Kuma links open only on activation and use `noopener noreferrer`. The dashboard and status API expose the configured browser base. Set `link_url` for each private polling origin before granting viewer access. Without it, viewers receive the polling origin. Keep secrets out of browser paths. Upyard never appends the polling API key.
 
@@ -19,7 +19,7 @@ Uptime Kuma links open only on activation and use `noopener noreferrer`. The das
 
 2. **No telemetry or external dependencies at runtime**
    - Zero external CDNs, remote fonts, remote scripts, or analytics.
-   - Update checks are off by default; when the operator sets `update_check: true`, Upyard contacts only `api.github.com` (releases API, at most once per 24 hours, plain `upyard/<version>` User-Agent, in-memory cache, silent failures, no other data).
+   - Update checks are off by default; when the operator sets `update_check: true`, Upyard contacts only `api.github.com` for that purpose (releases API, at most once per 24 hours, plain `upyard/<version>` User-Agent, in-memory cache, silent failures, no other data).
    - All HTML templates, CSS, JavaScript, and icons are embedded into the single static Go binary via `go:embed`, and release notes shown by the "What's new" panel come from the same embedded changelog — no network fetch.
 
 3. **Fail-closed authentication and network exposure**
@@ -66,6 +66,6 @@ Uptime Kuma links open only on activation and use `noopener noreferrer`. The das
    - Static binary (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`) running as `USER nonroot:nonroot` (`65532:65532`).
    - `deploy/compose.example.yml` configures `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback host port binding (`127.0.0.1:8080:8080`), read-only secret mounts, and a bounded `noexec,nosuid,nodev` `/tmp` tmpfs. The versioned auth store (`auth.store_file`) and append-only audit log (`audit.file`) live on a single writable bind mount (`./data` -> `/var/lib/upyard`, mode `0700`, owned by UID `65532`), matching `config.example.json`; the 32-byte `auth.store_key_file` is mounted read-only from `/run/secrets/upyard_store_key` because Upyard only ever reads it.
 
-### Webhook alert client (v0.2.0, in progress)
+### Webhook alert client (v0.2.0)
 
 The alert client is separate from the `/metrics` client, which stays locked to `GET /metrics`. It is off unless `alerts.enabled` is set; when off no client, queue or worker exists and nothing is sent. When on, each destination has its own worker and bounded queue so delivery never blocks polling, retries are limited (3, for network errors, `429` and `5xx`, `Retry-After` capped at 5 minutes), `401`/`403`/`404` stop the destination until restart, and a per-period cap bounds outbound traffic. Message text holds only instance name, monitor name, state and time, with control, bidi and zero-width characters removed and links, Discord mentions and markdown neutralized. Logs and the signed-in status line show only the destination label, a safe error class, a status code and a dropped count. A plain-`http` ntfy destination logs a startup warning. It allows only `POST` to the single configured destination, never follows redirects, ignores `HTTP_PROXY`-style variables, always verifies TLS (optional `ca_file`, no skip option), uses short timeouts, and reads at most 64 KiB of any response and discards it. The dial policy checks the real address of every connection: loopback, link-local, unspecified, multicast, broadcast and cloud metadata addresses are always refused (after unwrapping IPv4-mapped, NAT64, 6to4 and Teredo forms); private ranges need `allow_private_network` and are never allowed for Discord; plain `http` is ntfy-only, needs `allow_http`, and only reaches private addresses. Webhook URLs, topics and tokens come from private files, never appear in logs or errors (only the destination label and a safe error class), and cannot be set from the UI, API or MCP. See [configuration](configuration.md#alerts-object-optional-webhook-alerts).

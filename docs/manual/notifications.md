@@ -20,7 +20,7 @@ Upyard offers **opt-in desktop notifications** in the dashboard: when a monitor 
 - **Per-browser setting.** Each browser stores its own consent; other viewers are unaffected.
 
 !!! tip "Real alerting lives in Uptime Kuma"
-    Configure Uptime Kuma's own notifications (e-mail, Slack, …) for production alerting. Upyard desktop notifications are a convenience for an open dashboard tab, not an alerting pipeline.
+    Configure Uptime Kuma's own notifications (e-mail, Slack, …) for production alerting. v0.2.0 also offers optional [webhook alerts](../alerts.md) to Discord or ntfy, which shouldn't be your only alerting either. Upyard desktop notifications are a convenience for an open dashboard tab, not an alerting pipeline.
 
 ## Related display options
 

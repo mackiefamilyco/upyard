@@ -10,7 +10,7 @@
   </details>
 
   <div class="notice tone-note">
-    <strong>Read-only design:</strong> Upyard polls each configured Uptime Kuma instance's Prometheus <code>/metrics</code> endpoint using GET requests only. It does not modify monitors, accept API keys in the browser, or load external scripts or fonts. Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+    <strong>Read-only design:</strong> Upyard polls each configured Uptime Kuma instance's Prometheus <code>/metrics</code> endpoint using GET requests only. It does not modify monitors, accept API keys in the browser, or load external scripts or fonts. Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default).
   </div>
 
   <p><a href="/">Return to dashboard</a></p>

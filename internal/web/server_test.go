@@ -1378,7 +1378,7 @@ func TestAboutPageAndStaticAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), exactNonAffiliation) {
 		t.Errorf("About page missing exact required non-affiliation sentence")
 	}
-	const exactPrivacy = "Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check."
+	const exactPrivacy = "Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default)."
 	if !strings.Contains(rec.Body.String(), exactPrivacy) {
 		t.Errorf("About page missing exact required privacy sentence")
 	}

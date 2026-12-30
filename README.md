@@ -350,9 +350,9 @@ Key settings:
 - `instances`: One or more Uptime Kuma origins (`https://` required unless `allow_http: true`), each with a unique `name` and exactly one of `api_key_file` (`0600`) or `api_key_env`. `HTTP_PROXY` / `HTTPS_PROXY` environment variables are not used for instance polling.
 - Set `"link_url": "https://status.example.com/kuma"` on an instance to give viewers a browser address while keeping its polling origin private. Omitting it exposes `url` as the link base. Instance and monitor names marked ↗ open Uptime Kuma in a new tab. **Filter** limits the Upyard view, **Monitors** toggles the group, and the target link opens the monitored service.
 
-## Webhook alerts (v0.2.0, in progress)
+## Webhook alerts (v0.2.0)
 
-An optional top-level `alerts` object will let Upyard post up/down changes to Discord or ntfy. It is off by default and existing configs are unaffected. When enabled, up/down changes from an in-memory decision engine are delivered by background workers with a bounded queue, limited retries, a per-destination cap per period ("and N more" summaries) and neutralized text (instance name, monitor name, state and time only). Signed-in users see "alerts failing since <time>" and a dropped count per destination label on the dashboard and About page. With alerts off nothing is created and nothing is sent. Destination addresses, topics and tokens live in private files (`0600`) referenced from the server config only. See [docs/configuration.md](docs/configuration.md#alerts-object-optional-webhook-alerts) and the security notes in [docs/security.md](docs/security.md).
+An optional top-level `alerts` object lets Upyard post up/down changes to Discord or ntfy. It is off by default and existing configs are unaffected. When enabled, up/down changes from an in-memory decision engine are delivered by background workers with a bounded queue, limited retries, a per-destination cap per period ("and N more" summaries) and neutralized text (instance name, monitor name, state and time only). Signed-in users see "alerts failing since <time>" and a dropped count per destination label on the dashboard and About page. With alerts off nothing is created and nothing is sent. Destination addresses, topics and tokens live in private files (`0600`) referenced from the server config only. Alert messages name instances and monitors and go to a third party (Discord or your ntfy server); an unprotected ntfy topic is readable by anyone who knows it, so it is a secret; Upyard can't alert if it or its host is down; changes during a restart may be missed; and alerts shouldn't be your only alerting. Plain `http` ntfy sends messages and tokens unencrypted. See the [alerts guide](docs/alerts.md), [docs/configuration.md](docs/configuration.md#alerts-object-optional-webhook-alerts) and [docs/security.md](docs/security.md).
 
 ## Time zones
 
@@ -406,9 +406,9 @@ Instance arguments accept configured instance **names only** and reject URLs, `h
 
 ## Security & Container Hardening
 
-Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+Upyard stays read-only toward your Uptime Kuma instances. It contacts api.github.com only if you enable update_check, and it sends messages to the Discord or ntfy destinations you configure only if you enable alerts (off by default).
 
-- **Read-only end to end**: Outbound `GET /metrics` only enforced by a structural `RoundTripper` guard (no redirects followed, `HTTP(S)_PROXY` env vars ignored, 5 MiB response cap, TLS verified by default). No write operations on Uptime Kuma, no browser API keys, no telemetry.
+- **Read-only end to end**: Outbound `GET /metrics` only enforced by a structural `RoundTripper` guard (no redirects followed, `HTTP(S)_PROXY` env vars ignored, 5 MiB response cap, TLS verified by default). No write operations on Uptime Kuma, no browser API keys, no telemetry. Alert messages go only to the Discord or ntfy destinations you configure, and only when alerts are enabled.
 - **Secret redaction**: Upyard is designed to keep these values out of logs. API keys, password hashes, and MCP bearer tokens use a redacted `Secret` type (`[redacted]`), require `0600` (`mode & 0077 == 0`) permissions for files, and are scrubbed from error messages, logs, HTML, JSON, and MCP outputs.
 - **Hardened container**: Built statically (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`) on a digest-pinned `golang:1.27.5` stage and packaged in digest-pinned `gcr.io/distroless/static-debian12:nonroot` (`USER nonroot:nonroot`). The Compose example enforces `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback port publishing (`127.0.0.1:8080:8080`), read-only secret file mounts, a single writable `0700` data volume (owned by UID `65532`) for the auth store and audit log, and a bounded `/tmp` tmpfs.
 
@@ -425,6 +425,7 @@ See [SECURITY.md](SECURITY.md) and [docs/security.md](docs/security.md) for full
 - [docs/two-factor.md](docs/two-factor.md) — Optional TOTP 2FA (RFC 6238), QR enrollment, recovery codes & `auth.store_key_file`
 - [docs/recovery.md](docs/recovery.md) — Operator CLI recovery (forgot password, lost passkey, lost 2FA device)
 - [docs/mcp.md](docs/mcp.md) — Read-only MCP (stdio & HTTP)
+- [docs/alerts.md](docs/alerts.md) — Optional Discord and ntfy webhook alerts (v0.2.0)
 - [docs/security.md](docs/security.md) — Security model & hardening
 - [docs/ci.md](docs/ci.md) — CI, security scanning & runner policy
 
