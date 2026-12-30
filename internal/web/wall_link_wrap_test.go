@@ -34,7 +34,7 @@ func TestKumaLinksKeepWordsAndArrowsTogether(t *testing.T) {
 		t.Fatal("missing wall card head rule")
 	}
 	head, _, _ = strings.Cut(head, "}")
-	for _, want := range []string{"container-type: inline-size;", "align-items: stretch;"} {
+	for _, want := range []string{"container-type: inline-size;", "align-items: flex-start;"} {
 		if !strings.Contains(head, want) {
 			t.Errorf("wall card head missing %q", want)
 		}
@@ -44,7 +44,7 @@ func TestKumaLinksKeepWordsAndArrowsTogether(t *testing.T) {
 		t.Fatal("missing wall monitor name rule")
 	}
 	name, _, _ = strings.Cut(name, "}")
-	for _, want := range []string{"font-size: clamp(1.6rem, 3vw, 3rem);", "font-size: min(clamp(1.6rem, 3vw, 3rem), 10.8cqi);", "max-width: 100%;"} {
+	for _, want := range []string{"align-self: stretch;", "font-size: clamp(1.6rem, 3vw, 3rem);", "font-size: min(clamp(1.6rem, 3vw, 3rem), 10.8cqi);", "max-width: 100%;"} {
 		if !strings.Contains(name, want) {
 			t.Errorf("wall monitor name missing %q", want)
 		}

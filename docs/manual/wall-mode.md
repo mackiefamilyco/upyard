@@ -7,7 +7,7 @@ Wall mode is the always-on display view for kiosks, TVs, and NOC screens: open *
 ## What it shows
 
 - The same summary counts and instance health as the dashboard, with large per-monitor status tiles ordered down-first.
-- Each tile keeps its text status badge on a separate line below the monitor name, with heartbeat bars for recent history. Monitor names scale to the width of their card and wrap between words when possible; the external-link arrow stays with the last word. Only names too long for the card break within a word.
+- Each tile keeps its compact text status badge, aligned to the start, on a separate line below the monitor name, with heartbeat bars for recent history. Monitor names scale to the width of their card and wrap between words when possible; the external-link arrow stays with the last word. Only names too long for the card break within a word.
 - It uses the **same login, filters, and refresh interval** as the regular dashboard — sign in first, and an instance filter in the URL still applies.
 
 ## Operating tips

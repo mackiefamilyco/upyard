@@ -1113,13 +1113,14 @@ a:hover {
 .wall .monitor-card-head {
   container-type: inline-size;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-start;
   gap: .75rem;
 }
 /* Scale names to the card so a 13-letter word such as Documentation and its
    link arrow fit together. break-word on .kuma-link remains the fallback for
    much longer names. */
 .wall .monitor-name {
+  align-self: stretch;
   font-size: clamp(1.6rem, 3vw, 3rem);
   font-size: min(clamp(1.6rem, 3vw, 3rem), 10.8cqi);
   max-width: 100%;
