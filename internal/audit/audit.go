@@ -48,6 +48,7 @@ const (
 	EventReauthSuccess            = "reauth_success"
 	EventReauthFailure            = "reauth_failure"
 	EventPasswordChanged          = "password_changed"
+	EventUserTimezoneChanged      = "user_timezone_changed"
 	EventSessionRevoked           = "session_revoked"
 	EventCLIResetPassword         = "cli_reset_password"
 	EventCLIRemovePasskeys        = "cli_remove_passkeys"

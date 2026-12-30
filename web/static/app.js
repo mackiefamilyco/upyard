@@ -336,9 +336,7 @@
     }
   }
 
-  var searchParams = new URLSearchParams(window.location.search);
-  var downOnly = searchParams.get("status") === "down";
-  var wallView = searchParams.get("view") === "wall";
+  var downOnly = new URLSearchParams(window.location.search).get("status") === "down";
 
   function appendHistory(parent, monitor) {
     if (!monitor.history_label) return;
@@ -561,9 +559,6 @@
     }
     if (downOnly) {
       params.push("status=down");
-    }
-    if (wallView) {
-      params.push("view=wall");
     }
     params.push("signals=all");
     var apiURL = "/api/status?" + params.join("&");

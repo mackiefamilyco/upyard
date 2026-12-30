@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mackiefamilyco/upyard/internal/audit"
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/authstore"
 	"github.com/mackiefamilyco/upyard/internal/config"
@@ -579,11 +582,9 @@ func TestPerUserTimezoneOverrideWallModeAndIsolation(t *testing.T) {
 
 	checkDashboardAndAPI := func(t *testing.T, username string, wall bool) {
 		t.Helper()
+		// Every UI view — including wall mode — uses the signed-in user's
+		// personal override when set, otherwise the instance zone.
 		exp := wantByUser[username]
-		if wall {
-			// Wall mode always uses the instance zone (admin's inherited Europe/Berlin).
-			exp = wantByUser["admin"]
-		}
 		htmlPath := "http://localhost:8080/"
 		apiPath := "http://localhost:8080/api/status"
 		if wall {
@@ -708,12 +709,12 @@ func TestEffectiveTimezoneFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New default: %v", err)
 	}
-	if got := defaultSrv.effectiveTimezone(nil, nil, false); got != time.UTC {
+	if got := defaultSrv.effectiveTimezone(nil, nil); got != time.UTC {
 		t.Errorf("default timezone = %v, want UTC", got)
 	}
 
-	// 2. Anonymous, empty-username, unknown-user, invalid in-memory timezone,
-	//    and wall-mode requests all fall back cleanly to the instance zone.
+	// 2. Anonymous, empty-username, unknown-user, and invalid in-memory timezone
+	//    requests all fall back cleanly to the instance zone.
 	doc, err := authstore.NewSeedDocument("admin", fastPasswordHash(t, "pw"))
 	if err != nil {
 		t.Fatal(err)
@@ -736,22 +737,721 @@ func TestEffectiveTimezoneFallbacks(t *testing.T) {
 		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	if got := srv.effectiveTimezone(nil, doc, false); got != berlin {
+	if got := srv.effectiveTimezone(nil, doc); got != berlin {
 		t.Errorf("anonymous fallback = %v, want Europe/Berlin", got)
 	}
-	if got := srv.effectiveTimezone(&auth.Session{Username: ""}, doc, false); got != berlin {
+	if got := srv.effectiveTimezone(&auth.Session{Username: ""}, doc); got != berlin {
 		t.Errorf("empty username fallback = %v, want Europe/Berlin", got)
 	}
-	if got := srv.effectiveTimezone(&auth.Session{Username: "ghost"}, doc, false); got != berlin {
+	if got := srv.effectiveTimezone(&auth.Session{Username: "ghost"}, doc); got != berlin {
 		t.Errorf("unknown user fallback = %v, want Europe/Berlin", got)
 	}
-	if got := srv.effectiveTimezone(&auth.Session{Username: "broken"}, doc, false); got != berlin {
+	if got := srv.effectiveTimezone(&auth.Session{Username: "broken"}, doc); got != berlin {
 		t.Errorf("invalid timezone fallback = %v, want Europe/Berlin", got)
 	}
-	if got := srv.effectiveTimezone(&auth.Session{Username: "alice"}, doc, true); got != berlin {
-		t.Errorf("wall mode = %v, want instance zone Europe/Berlin", got)
-	}
-	if got := srv.effectiveTimezone(&auth.Session{Username: "alice"}, doc, false); got.String() != "America/New_York" {
+	if got := srv.effectiveTimezone(&auth.Session{Username: "alice"}, doc); got.String() != "America/New_York" {
 		t.Errorf("valid user override = %v, want America/New_York", got)
+	}
+}
+
+func newAccountTimezoneTestServer(t *testing.T, now time.Time, instanceTZ string, extraUsers ...string) (*Server, string, *bytes.Buffer) {
+	t.Helper()
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	pwHash := fastPasswordHash(t, "test-pass")
+	doc, err := authstore.NewSeedDocument("admin", pwHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range extraUsers {
+		doc.Users = append(doc.Users, authstore.User{
+			Username: u,
+			Password: &authstore.PasswordCredential{Algo: authstore.PasswordAlgoArgon2id, Hash: pwHash},
+		})
+	}
+	if _, err := authstore.SaveFile(storePath, doc, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var auditBuf bytes.Buffer
+	auditLogger, err := audit.New(audit.Options{
+		Stderr: &auditBuf,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+
+	st := state.NewStore([]state.InstanceMeta{
+		{Name: "prod-kuma", URL: "https://prod.example.com"},
+	}, 60*time.Second, 10)
+	st.RecordSuccess("prod-kuma", now.Add(-15*time.Second), []metrics.Monitor{
+		{ID: "1", Name: "Web", Type: "http", Status: metrics.StatusUp},
+	})
+
+	srv, err := New(Options{
+		ListenAddr: "127.0.0.1:8080",
+		Auth: config.AuthConfig{
+			Mode:       config.AuthModePassword,
+			Username:   "admin",
+			StoreFile:  storePath,
+			SessionTTL: time.Hour,
+		},
+		Timezone:     mustLoadTZ(t, instanceTZ),
+		PollInterval: 60 * time.Second,
+		Store:        st,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Audit:        auditLogger,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return srv, storePath, &auditBuf
+}
+
+func parseAuditEvents(t *testing.T, buf *bytes.Buffer) []audit.Event {
+	t.Helper()
+	var events []audit.Event
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var ev audit.Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("unmarshal audit line %q: %v", line, err)
+		}
+		events = append(events, ev)
+	}
+	return events
+}
+
+func postAccountTimezone(srv *Server, rawURL string, cookie *http.Cookie, form url.Values, origin, secFetchSite string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, rawURL, strings.NewReader(form.Encode()))
+	req.RemoteAddr = "203.0.113.42:51234"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if secFetchSite != "" {
+		req.Header.Set("Sec-Fetch-Site", secFetchSite)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAccountTimezoneSetClearAuditAndUI(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, auditBuf := newAccountTimezoneTestServer(t, now, "Europe/Berlin")
+
+	tok, sess, err := srv.sessions.CreateForUser("admin", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: tok}
+
+	// 1. Initial GET /account shows inherited instance default (Europe/Berlin),
+	//    a selector including UTC and IANA zones, an action to use the instance
+	//    default, and strictly no inline scripts or inline styles (CSP).
+	getRec := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/account", nil)
+	getReq.AddCookie(cookie)
+	srv.Handler().ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /account = %d, want 200", getRec.Code)
+	}
+	assertSecurityHeaders(t, getRec.Result(), true)
+	body := getRec.Body.String()
+	for _, want := range []string{
+		`Display Time Zone`,
+		`Instance default`,
+		`Effective time zone: <strong>Europe/Berlin</strong> (inherited from instance default)`,
+		`action="/account/timezone"`,
+		`<select class="form-input" id="account-timezone" name="timezone">`,
+		`<option value="UTC">UTC</option>`,
+		`<option value="Europe/Berlin" selected>Europe/Berlin</option>`,
+		`<option value="America/New_York">America/New_York</option>`,
+		`name="action" value="set"`,
+		`name="action" value="clear"`,
+		`Use instance default (Europe/Berlin)`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET /account missing %q", want)
+		}
+	}
+	if strings.Contains(body, "<script>") || strings.Contains(body, " style=") {
+		t.Errorf("GET /account must not contain inline scripts or inline styles")
+	}
+
+	// 2. Set personal time zone to America/New_York.
+	setRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if setRec.Code != http.StatusSeeOther || setRec.Header().Get("Location") != "/account?notice=timezone_updated" {
+		t.Fatalf("POST set timezone = %d loc=%q, want 303 /account?notice=timezone_updated", setRec.Code, setRec.Header().Get("Location"))
+	}
+
+	// Persisted on disk.
+	diskDoc, err := authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile after set: %v", err)
+	}
+	if got, err := diskDoc.UserTimezone("admin"); err != nil || got != "America/New_York" {
+		t.Fatalf("disk UserTimezone(admin) = (%q, %v), want America/New_York", got, err)
+	}
+
+	// Session remains active; /account, /, and /?view=wall all reflect America/New_York.
+	afterSetRec := httptest.NewRecorder()
+	afterSetReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/account?notice=timezone_updated", nil)
+	afterSetReq.AddCookie(cookie)
+	srv.Handler().ServeHTTP(afterSetRec, afterSetReq)
+	if afterSetRec.Code != http.StatusOK {
+		t.Fatalf("GET /account after set = %d, want 200", afterSetRec.Code)
+	}
+	afterSetBody := afterSetRec.Body.String()
+	for _, want := range []string{
+		`Display time zone updated.`,
+		`Personal override`,
+		`Effective time zone: <strong>America/New_York</strong> (personal override; instance default is <strong>Europe/Berlin</strong>)`,
+		`<option value="America/New_York" selected>America/New_York</option>`,
+	} {
+		if !strings.Contains(afterSetBody, want) {
+			t.Errorf("GET /account after set missing %q", want)
+		}
+	}
+
+	for _, route := range []string{"http://localhost:8080/", "http://localhost:8080/?view=wall"} {
+		dashRec := httptest.NewRecorder()
+		dashReq := httptest.NewRequest(http.MethodGet, route, nil)
+		dashReq.AddCookie(cookie)
+		srv.Handler().ServeHTTP(dashRec, dashReq)
+		if dashRec.Code != http.StatusOK {
+			t.Fatalf("GET %s after set = %d, want 200", route, dashRec.Code)
+		}
+		if !strings.Contains(dashRec.Body.String(), `<time id="last-updated" datetime="2026-01-15T12:00:00Z" title="2026-01-15T12:00:00Z">2026-01-15 07:00:00 EST</time>`) {
+			t.Errorf("GET %s did not render updated personal override EST", route)
+		}
+	}
+
+	// 3. Explicit UTC override over non-UTC instance default works too.
+	utcRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"UTC"},
+	}, "http://localhost:8080", "same-origin")
+	if utcRec.Code != http.StatusSeeOther || utcRec.Header().Get("Location") != "/account?notice=timezone_updated" {
+		t.Fatalf("POST set UTC = %d loc=%q, want 303", utcRec.Code, utcRec.Header().Get("Location"))
+	}
+	diskDoc, err = authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := diskDoc.UserTimezone("admin"); err != nil || got != "UTC" {
+		t.Fatalf("disk UserTimezone(admin) after UTC set = (%q, %v), want UTC", got, err)
+	}
+
+	// 4. Clear personal time zone (use instance default).
+	clearRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"clear"},
+	}, "http://localhost:8080", "same-origin")
+	if clearRec.Code != http.StatusSeeOther || clearRec.Header().Get("Location") != "/account?notice=timezone_cleared" {
+		t.Fatalf("POST clear timezone = %d loc=%q, want 303 /account?notice=timezone_cleared", clearRec.Code, clearRec.Header().Get("Location"))
+	}
+	diskDoc, err = authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := diskDoc.UserTimezone("admin"); err != nil || got != "" {
+		t.Fatalf("disk UserTimezone(admin) after clear = (%q, %v), want empty", got, err)
+	}
+
+	// /account and dashboard revert to instance default Europe/Berlin.
+	afterClearRec := httptest.NewRecorder()
+	afterClearReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/account?notice=timezone_cleared", nil)
+	afterClearReq.AddCookie(cookie)
+	srv.Handler().ServeHTTP(afterClearRec, afterClearReq)
+	if !strings.Contains(afterClearRec.Body.String(), `Display time zone reset to the instance default.`) ||
+		!strings.Contains(afterClearRec.Body.String(), `Effective time zone: <strong>Europe/Berlin</strong> (inherited from instance default)`) {
+		t.Errorf("GET /account after clear did not show inherited Europe/Berlin state")
+	}
+
+	dashRec := httptest.NewRecorder()
+	dashReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/", nil)
+	dashReq.AddCookie(cookie)
+	srv.Handler().ServeHTTP(dashRec, dashReq)
+	if !strings.Contains(dashRec.Body.String(), `<time id="last-updated" datetime="2026-01-15T12:00:00Z" title="2026-01-15T12:00:00Z">2026-01-15 13:00:00 CET</time>`) {
+		t.Errorf("GET / after clear did not revert to instance default CET")
+	}
+
+	// 5. Verify audit log recorded all three changes with truncated client_net and actions.
+	events := parseAuditEvents(t, auditBuf)
+	if len(events) != 3 {
+		t.Fatalf("audit events = %d, want 3: %+v", len(events), events)
+	}
+	for i, want := range []struct {
+		action string
+		tz     string
+	}{
+		{"set", "America/New_York"},
+		{"set", "UTC"},
+		{"clear", ""},
+	} {
+		ev := events[i]
+		if ev.Event != audit.EventUserTimezoneChanged || ev.Outcome != "success" || ev.Username != "admin" {
+			t.Errorf("audit[%d] = %+v, want event=%s outcome=success username=admin", i, ev, audit.EventUserTimezoneChanged)
+		}
+		if ev.ClientNet != "203.0.113.0/24" {
+			t.Errorf("audit[%d] client_net = %q, want 203.0.113.0/24", i, ev.ClientNet)
+		}
+		if ev.Details["action"] != want.action {
+			t.Errorf("audit[%d] details.action = %v, want %q", i, ev.Details["action"], want.action)
+		}
+		if want.tz != "" && ev.Details["timezone"] != want.tz {
+			t.Errorf("audit[%d] details.timezone = %v, want %q", i, ev.Details["timezone"], want.tz)
+		}
+	}
+}
+
+func TestAccountTimezoneRejectsInvalidZonesAndActions(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, auditBuf := newAccountTimezoneTestServer(t, now, "Europe/Berlin")
+
+	tok, sess, err := srv.sessions.CreateForUser("admin", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: tok}
+
+	beforeBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badZone := range []string{
+		"",
+		"Local",
+		"local",
+		"CET",
+		"EST",
+		"+02:00",
+		"Mars/Olympus",
+		"Europe/../etc",
+		"<script>alert(1)</script>",
+	} {
+		rec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+			"csrf_token": {sess.CSRFToken},
+			"action":     {"set"},
+			"timezone":   {badZone},
+		}, "http://localhost:8080", "same-origin")
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("POST invalid zone %q = %d, want 400", badZone, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "<script>alert(1)</script>") {
+			t.Errorf("invalid zone response leaked unescaped script tag")
+		}
+	}
+
+	badActRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"delete"},
+		"timezone":   {"UTC"},
+	}, "http://localhost:8080", "same-origin")
+	if badActRec.Code != http.StatusBadRequest {
+		t.Errorf("POST invalid action = %d, want 400", badActRec.Code)
+	}
+
+	// GET is not allowed on /account/timezone.
+	getRec := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/account/timezone", nil)
+	getReq.AddCookie(cookie)
+	srv.Handler().ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /account/timezone = %d, want 405", getRec.Code)
+	}
+
+	afterBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Errorf("auth store was modified after rejected invalid-zone requests")
+	}
+	if auditBuf.Len() != 0 {
+		t.Errorf("unexpected audit events after rejected requests: %s", auditBuf.String())
+	}
+}
+
+func TestAccountTimezoneAuthCSRFAndCrossOriginProtection(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, auditBuf := newAccountTimezoneTestServer(t, now, "Europe/Berlin")
+
+	tok, sess, err := srv.sessions.CreateForUser("admin", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: tok}
+
+	pwChangeTok, pwChangeSess, err := srv.sessions.CreateForUser("admin", auth.SessionStatePasswordChangeRequired, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pwChangeCookie := &http.Cookie{Name: sessionCookieName, Value: pwChangeTok}
+
+	beforeBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing auth cookie redirects to /login.
+	noAuthRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", nil, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if noAuthRec.Code != http.StatusSeeOther || noAuthRec.Header().Get("Location") != "/login" {
+		t.Errorf("unauthenticated POST = %d loc=%q, want 303 /login", noAuthRec.Code, noAuthRec.Header().Get("Location"))
+	}
+
+	// 2. Bogus session cookie redirects to /login.
+	badCookieRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", &http.Cookie{Name: sessionCookieName, Value: "not-a-valid-session"}, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if badCookieRec.Code != http.StatusSeeOther || badCookieRec.Header().Get("Location") != "/login" {
+		t.Errorf("bogus session POST = %d loc=%q, want 303 /login", badCookieRec.Code, badCookieRec.Header().Get("Location"))
+	}
+
+	// 3. Forced-password-change session redirects to /change-password.
+	pwChangeRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", pwChangeCookie, url.Values{
+		"csrf_token": {pwChangeSess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if pwChangeRec.Code != http.StatusSeeOther || pwChangeRec.Header().Get("Location") != "/change-password" {
+		t.Errorf("password-change-required POST = %d loc=%q, want 303 /change-password", pwChangeRec.Code, pwChangeRec.Header().Get("Location"))
+	}
+
+	// 4. Missing CSRF token -> 403.
+	noCSRFRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"action":   {"set"},
+		"timezone": {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Errorf("missing CSRF POST = %d, want 403", noCSRFRec.Code)
+	}
+
+	// 5. Wrong CSRF token -> 403.
+	badCSRFRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {"wrong-token"},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if badCSRFRec.Code != http.StatusForbidden {
+		t.Errorf("wrong CSRF POST = %d, want 403", badCSRFRec.Code)
+	}
+
+	// 6. Cross-origin Origin header -> 403.
+	crossOriginRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "https://evil.example.com", "same-origin")
+	if crossOriginRec.Code != http.StatusForbidden {
+		t.Errorf("cross-origin Origin POST = %d, want 403", crossOriginRec.Code)
+	}
+
+	// 7. Cross-site Sec-Fetch-Site header -> 403.
+	crossSiteRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "cross-site")
+	if crossSiteRec.Code != http.StatusForbidden {
+		t.Errorf("cross-site Sec-Fetch-Site POST = %d, want 403", crossSiteRec.Code)
+	}
+
+	afterBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Errorf("auth store was modified after rejected auth/CSRF/cross-origin requests")
+	}
+	if auditBuf.Len() != 0 {
+		t.Errorf("unexpected audit events after rejected requests: %s", auditBuf.String())
+	}
+}
+
+func TestAccountTimezoneCannotModifyAnotherUser(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, auditBuf := newAccountTimezoneTestServer(t, now, "Europe/Berlin", "alice", "bob")
+
+	// Give bob an existing override so we can prove alice cannot overwrite or clear it.
+	if _, _, err := srv.authReloader.Update(now, func(doc *authstore.Document) error {
+		return doc.SetUserTimezone("bob", "America/New_York")
+	}); err != nil {
+		t.Fatalf("seed bob timezone: %v", err)
+	}
+
+	aliceTok, aliceSess, err := srv.sessions.CreateForUser("alice", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCookie := &http.Cookie{Name: sessionCookieName, Value: aliceTok}
+
+	// Alice submits form + query parameters naming bob and admin; only alice changes.
+	setRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone?username=bob&user=admin", aliceCookie, url.Values{
+		"csrf_token": {aliceSess.CSRFToken},
+		"username":   {"bob"},
+		"user":       {"admin"},
+		"target":     {"bob"},
+		"action":     {"set"},
+		"timezone":   {"Asia/Tokyo"},
+	}, "http://localhost:8080", "same-origin")
+	if setRec.Code != http.StatusSeeOther {
+		t.Fatalf("alice set POST = %d, want 303", setRec.Code)
+	}
+
+	doc, err := authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := doc.UserTimezone("alice"); got != "Asia/Tokyo" {
+		t.Errorf("alice timezone = %q, want Asia/Tokyo", got)
+	}
+	if got, _ := doc.UserTimezone("bob"); got != "America/New_York" {
+		t.Errorf("bob timezone was altered to %q, want America/New_York", got)
+	}
+	if got, _ := doc.UserTimezone("admin"); got != "" {
+		t.Errorf("admin timezone was altered to %q, want empty", got)
+	}
+
+	// Alice submits clear with bob's username; only alice is cleared.
+	clearRec := postAccountTimezone(srv, "http://localhost:8080/account/timezone?username=bob", aliceCookie, url.Values{
+		"csrf_token": {aliceSess.CSRFToken},
+		"username":   {"bob"},
+		"user":       {"bob"},
+		"action":     {"clear"},
+	}, "http://localhost:8080", "same-origin")
+	if clearRec.Code != http.StatusSeeOther {
+		t.Fatalf("alice clear POST = %d, want 303", clearRec.Code)
+	}
+
+	doc, err = authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := doc.UserTimezone("alice"); got != "" {
+		t.Errorf("alice timezone after clear = %q, want empty", got)
+	}
+	if got, _ := doc.UserTimezone("bob"); got != "America/New_York" {
+		t.Errorf("bob timezone after alice clear = %q, want America/New_York", got)
+	}
+
+	events := parseAuditEvents(t, auditBuf)
+	if len(events) != 2 {
+		t.Fatalf("audit events = %d, want 2", len(events))
+	}
+	for i, ev := range events {
+		if ev.Username != "alice" {
+			t.Errorf("audit[%d].Username = %q, want alice", i, ev.Username)
+		}
+	}
+}
+
+func TestAccountTimezoneStoreChangedReturnsRetryableConflict(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	srv, storePath, auditBuf := newAccountTimezoneTestServer(t, now, "Europe/Berlin", "alice", "bob")
+
+	aliceTok, aliceSess, err := srv.sessions.CreateForUser("alice", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCookie := &http.Cookie{Name: sessionCookieName, Value: aliceTok}
+
+	// Simulate an external writer replacing storePath on disk mid-update so
+	// Reloader.Update's unchanged-since-read check fails with authstore.ErrStoreChanged.
+	srv.authStoreUpdate = func(ts time.Time, fn func(doc *authstore.Document) error) (string, bool, error) {
+		return srv.authReloader.Update(ts, func(doc *authstore.Document) error {
+			if err := fn(doc); err != nil {
+				return err
+			}
+			otherDoc, err := authstore.LoadFile(storePath)
+			if err != nil {
+				return err
+			}
+			if err := otherDoc.SetUserTimezone("bob", "Asia/Tokyo"); err != nil {
+				return err
+			}
+			otherBytes, err := authstore.Encode(otherDoc)
+			if err != nil {
+				return err
+			}
+			tmp := storePath + ".external"
+			if err := os.WriteFile(tmp, otherBytes, 0o600); err != nil {
+				return err
+			}
+			return os.Rename(tmp, storePath)
+		})
+	}
+
+	rec := postAccountTimezone(srv, "http://localhost:8080/account/timezone", aliceCookie, url.Values{
+		"csrf_token": {aliceSess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST on ErrStoreChanged = %d, want 409", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "changed while saving your time zone") || !strings.Contains(body, "try again") {
+		t.Errorf("409 response missing clear retryable message: %q", body)
+	}
+
+	// The concurrent writer's store must remain intact and un-overwritten.
+	diskDoc, err := authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile after conflict: %v", err)
+	}
+	if got, _ := diskDoc.UserTimezone("bob"); got != "Asia/Tokyo" {
+		t.Errorf("concurrent writer change to bob lost: got %q, want Asia/Tokyo", got)
+	}
+	if got, _ := diskDoc.UserTimezone("alice"); got != "" {
+		t.Errorf("aborted write for alice should not have landed: got %q", got)
+	}
+	if auditBuf.Len() != 0 {
+		t.Errorf("unexpected audit event on failed write: %s", auditBuf.String())
+	}
+}
+
+func TestAccountTimezoneWithoutPerUserAuthStoreHandledGracefully(t *testing.T) {
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	st := makeTestStore(t, now)
+	berlin := mustLoadTZ(t, "Europe/Berlin")
+
+	// 1. trusted_proxy mode (no per-user auth store): /account and /account/timezone return 404.
+	proxySrv, err := New(Options{
+		ListenAddr: "0.0.0.0:8080",
+		Auth: config.AuthConfig{
+			Mode:           config.AuthModeTrustedProxy,
+			TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.10.0.0/16")},
+			RequiredHeader: "Remote-User",
+		},
+		Timezone:     berlin,
+		PollInterval: 60 * time.Second,
+		Store:        st,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("New trusted_proxy: %v", err)
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/account"},
+		{http.MethodPost, "/account/timezone"},
+	} {
+		req := httptest.NewRequest(tc.method, "http://upyard.local"+tc.path, nil)
+		req.RemoteAddr = "10.10.1.2:44321"
+		req.Header.Set("Remote-User", "alice")
+		rec := httptest.NewRecorder()
+		proxySrv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("trusted_proxy %s %s = %d, want 404", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 2. auth.mode "none": /account and /account/timezone return 404.
+	noneSrv, err := New(Options{
+		ListenAddr:   "127.0.0.1:8080",
+		Auth:         config.AuthConfig{Mode: config.AuthModeNone},
+		Timezone:     berlin,
+		PollInterval: 60 * time.Second,
+		Store:        st,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("New none: %v", err)
+	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/account"},
+		{http.MethodPost, "/account/timezone"},
+	} {
+		req := httptest.NewRequest(tc.method, "http://127.0.0.1:8080"+tc.path, nil)
+		rec := httptest.NewRecorder()
+		noneSrv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("none mode %s %s = %d, want 404", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 3. password mode without auth.store_file: /account shows effective inherited
+	//    zone and explains store_file requirement; POST /account/timezone returns 400.
+	pwNoStoreSrv, err := New(Options{
+		ListenAddr: "127.0.0.1:8080",
+		Auth: config.AuthConfig{
+			Mode:         config.AuthModePassword,
+			Username:     "admin",
+			PasswordHash: fastPasswordHash(t, "test-pass"),
+			SessionTTL:   time.Hour,
+		},
+		Timezone:     berlin,
+		PollInterval: 60 * time.Second,
+		Store:        st,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("New password without store_file: %v", err)
+	}
+	tok, sess, err := pwNoStoreSrv.sessions.CreateForUser("admin", auth.SessionStateAuthenticated, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: sessionCookieName, Value: tok}
+
+	acctRec := httptest.NewRecorder()
+	acctReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/account", nil)
+	acctReq.AddCookie(cookie)
+	pwNoStoreSrv.Handler().ServeHTTP(acctRec, acctReq)
+	if acctRec.Code != http.StatusOK {
+		t.Fatalf("GET /account without store_file = %d, want 200", acctRec.Code)
+	}
+	acctBody := acctRec.Body.String()
+	if !strings.Contains(acctBody, `Effective time zone: <strong>Europe/Berlin</strong> (inherited from instance default)`) {
+		t.Errorf("GET /account without store_file missing effective inherited zone")
+	}
+	if !strings.Contains(acctBody, `auth.store_file`) {
+		t.Errorf("GET /account without store_file missing store_file explanation")
+	}
+	if strings.Contains(acctBody, `action="/account/timezone"`) {
+		t.Errorf("GET /account without store_file should not render writable timezone form")
+	}
+
+	postRec := postAccountTimezone(pwNoStoreSrv, "http://localhost:8080/account/timezone", cookie, url.Values{
+		"csrf_token": {sess.CSRFToken},
+		"action":     {"set"},
+		"timezone":   {"America/New_York"},
+	}, "http://localhost:8080", "same-origin")
+	if postRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /account/timezone without store_file = %d, want 400", postRec.Code)
+	}
+	if !strings.Contains(postRec.Body.String(), "auth.store_file") {
+		t.Errorf("POST /account/timezone without store_file missing clear error message")
 	}
 }

@@ -95,3 +95,40 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		t.Error("Load(EST) succeeded, want rejection")
 	}
 }
+
+func TestSupportedZones(t *testing.T) {
+	zones := SupportedZones()
+	if len(zones) < 300 {
+		t.Fatalf("SupportedZones() returned %d zones, want a comprehensive IANA list", len(zones))
+	}
+	if zones[0] != UTC {
+		t.Errorf("SupportedZones()[0] = %q, want %q", zones[0], UTC)
+	}
+	wantPresent := map[string]bool{
+		"UTC":              false,
+		"Europe/Berlin":    false,
+		"America/New_York": false,
+		"America/Phoenix":  false,
+		"Asia/Tokyo":       false,
+		"Pacific/Auckland": false,
+	}
+	for _, z := range zones {
+		if _, err := Validate(z); err != nil {
+			t.Errorf("SupportedZones() entry %q failed Validate: %v", z, err)
+		}
+		if _, ok := wantPresent[z]; ok {
+			wantPresent[z] = true
+		}
+	}
+	for z, found := range wantPresent {
+		if !found {
+			t.Errorf("SupportedZones() missing expected zone %q", z)
+		}
+	}
+
+	// Mutating the returned slice must not affect subsequent calls.
+	zones[0] = "Mutated/Zone"
+	if again := SupportedZones(); again[0] != UTC {
+		t.Errorf("SupportedZones()[0] after caller mutation = %q, want %q", again[0], UTC)
+	}
+}

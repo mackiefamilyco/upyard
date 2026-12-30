@@ -92,33 +92,39 @@ func (s *Server) buildTOTPAccountView(authDoc *authstore.Document, sess *auth.Se
 }
 
 func (s *Server) renderAccountPage(w http.ResponseWriter, r *http.Request, status int, sess *auth.Session, authDoc *authstore.Document, noticeMsg string, oneTimeCodes []string, totpErrMsg string) {
-	loc := s.effectiveTimezone(sess, authDoc, false)
+	s.renderAccountPageWithTimezoneError(w, r, status, sess, authDoc, noticeMsg, oneTimeCodes, totpErrMsg, "")
+}
+
+func (s *Server) renderAccountPageWithTimezoneError(w http.ResponseWriter, r *http.Request, status int, sess *auth.Session, authDoc *authstore.Document, noticeMsg string, oneTimeCodes []string, totpErrMsg, tzErrMsg string) {
+	loc := s.effectiveTimezone(sess, authDoc)
 	var items []passkeyViewItem
-	if stored, err := authDoc.ListPasskeys(sess.Username); err == nil {
-		items = make([]passkeyViewItem, 0, len(stored))
-		for _, p := range stored {
-			created := "—"
-			createdTitle := ""
-			if !p.CreatedAt.IsZero() {
-				created, createdTitle = formatDisplayTime(p.CreatedAt, loc, displayTimeMinuteLayout)
+	if authDoc != nil {
+		if stored, err := authDoc.ListPasskeys(sess.Username); err == nil {
+			items = make([]passkeyViewItem, 0, len(stored))
+			for _, p := range stored {
+				created := "—"
+				createdTitle := ""
+				if !p.CreatedAt.IsZero() {
+					created, createdTitle = formatDisplayTime(p.CreatedAt, loc, displayTimeMinuteLayout)
+				}
+				lastUsed := ""
+				lastUsedTitle := ""
+				if p.LastUsedAt != nil && !p.LastUsedAt.IsZero() {
+					lastUsed, lastUsedTitle = formatDisplayTime(*p.LastUsedAt, loc, displayTimeMinuteLayout)
+				}
+				name := p.Name
+				if strings.TrimSpace(name) == "" {
+					name = authstore.DefaultPasskeyName
+				}
+				items = append(items, passkeyViewItem{
+					ID:                p.ID,
+					Name:              name,
+					CreatedAtDisplay:  created,
+					CreatedAtTitle:    createdTitle,
+					LastUsedAtDisplay: lastUsed,
+					LastUsedAtTitle:   lastUsedTitle,
+				})
 			}
-			lastUsed := ""
-			lastUsedTitle := ""
-			if p.LastUsedAt != nil && !p.LastUsedAt.IsZero() {
-				lastUsed, lastUsedTitle = formatDisplayTime(*p.LastUsedAt, loc, displayTimeMinuteLayout)
-			}
-			name := p.Name
-			if strings.TrimSpace(name) == "" {
-				name = authstore.DefaultPasskeyName
-			}
-			items = append(items, passkeyViewItem{
-				ID:                p.ID,
-				Name:              name,
-				CreatedAtDisplay:  created,
-				CreatedAtTitle:    createdTitle,
-				LastUsedAtDisplay: lastUsed,
-				LastUsedAtTitle:   lastUsedTitle,
-			})
 		}
 	}
 
@@ -142,6 +148,7 @@ func (s *Server) renderAccountPage(w http.ResponseWriter, r *http.Request, statu
 		StatusMessage   string
 		Passkeys        []passkeyViewItem
 		TOTP            totpAccountView
+		Timezone        timezoneAccountView
 		ReverseProxyURL string
 	}{
 		basePageData:    base,
@@ -153,6 +160,7 @@ func (s *Server) renderAccountPage(w http.ResponseWriter, r *http.Request, statu
 		StatusMessage:   noticeMsg,
 		Passkeys:        items,
 		TOTP:            s.buildTOTPAccountView(authDoc, sess, loc, oneTimeCodes, totpErrMsg),
+		Timezone:        s.buildTimezoneAccountView(authDoc, sess, tzErrMsg),
 		ReverseProxyURL: reverseProxyDocsURL,
 	}
 

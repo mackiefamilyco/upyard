@@ -56,12 +56,16 @@ equivalent to `"timezone": "UTC"` / no `log_timezone`.
 Every timestamp shown in the dashboard and account UI renders in the request's
 **effective display time zone** — never the browser or server local clock:
 
-- **Signed-in users** (`auth.mode: "password"`): uses the user's personal
-  override in `auth.store_file` when set, otherwise the instance `timezone`
-  (default `UTC`).
-- **Anonymous views, trusted-proxy views, and wall mode (`/?view=wall`)**:
-  always use the instance `timezone` (default `UTC`), so shared wall displays
-  stay consistent and never inherit one signed-in user's personal preference.
+- **Signed-in users** (`auth.mode: "password"`): every UI timestamp — on the
+  dashboard, in wall mode (`/?view=wall`), and on `/account` — uses the user's
+  personal override in `auth.store_file` when set, otherwise the instance
+  `timezone` (default `UTC`).
+- **Auth modes without a per-user auth store** (`auth.mode: "none"` and
+  `auth.mode: "trusted_proxy"`), as well as signed-in users without a personal
+  override (including `password` mode without `auth.store_file`): always use
+  the instance `timezone` (default `UTC`). For a shared kiosk or NOC wall
+  screen pinned to the instance zone, view it with an account that inherits
+  the instance default, or under `trusted_proxy` / `none` mode.
 - **Every UI timestamp** — dashboard **Updated**, **Last checked** (relative
   age paired with the absolute time in parentheses), **Pinned certificate
   expiry**, and account-page **TOTP Enabled** and **Passkey Added / Last
@@ -71,8 +75,7 @@ Every timestamp shown in the dashboard and account UI renders in the request's
   labels) and puts the exact UTC RFC 3339 instant in both the `datetime`
   attribute and hover `title`.
 - **Auto-refresh and wall mode**: `app.js` updates dashboard and wall-mode
-  timestamps in the same effective zone on every refresh (wall mode requests
-  `/api/status` with `view=wall` so it stays on the instance zone).
+  timestamps in the same effective zone on every refresh.
 - **DST-aware per instant**: each timestamp is converted using the zone's
   offset at that specific instant, so winter and summer timestamps shown on
   the same page each carry the right offset and label (for example `CET` for a
@@ -91,19 +94,42 @@ JSON auth store (`auth.store_file`), stored per user as an explicit
 
 - **`"timezone": ""` (the default marker)** — the user sees the instance
   display zone (`timezone`, default UTC).
-- **Set to a validated zone name** — only that user's dashboard and account
-  timestamps change (wall mode keeps using the instance zone); other users and
-  every credential (password hash, passkeys, TOTP secret, recovery codes) are
-  untouched. An explicit `"UTC"` override lets a user stay in UTC even when
-  the instance default is a regional zone.
+- **Set to a validated zone name** — every UI timestamp for that user
+  (dashboard, wall mode, and account page) renders in the chosen zone; other
+  users and every credential (password hash, passkeys, TOTP secret, recovery
+  codes) are untouched. An explicit `"UTC"` override lets a user stay in UTC
+  even when the instance default is a regional zone.
 
 Stores written before this field existed do not carry it yet; the migration
 below adds the explicit marker to every user (empty = inherit the instance
 zone). A `null` or absent field only exists in not-yet-migrated stores.
 
-The storage, validation, safe migration, and per-request UI rendering for this
-field all ship in v0.1.0; the account-page UI control for setting and clearing
-a user's override is not wired yet and lands in a follow-up update.
+### Managing your time zone on `/account`
+
+Signed-in users in `password` mode can view and change their display zone on
+the **Account & Security** page (`/account`):
+
+- The **Display Time Zone** section shows your current effective time zone and
+  whether it is inherited from the instance default or set as a personal
+  override.
+- When `auth.store_file` is configured, choose `UTC` or any IANA time zone
+  from the selector and click **Save time zone**, or click **Use instance
+  default** to clear your personal override and inherit the instance zone
+  again.
+- Updates are sent via an authenticated, same-origin, CSRF-protected
+  `POST /account/timezone` that derives the target user solely from the active
+  session (a user can only change their own zone), rejects invalid zones,
+  records a `user_timezone_changed` entry in the audit log, and persists
+  through the locked atomic backup-and-rename store write without signing you
+  out. If the auth store changes concurrently on disk while saving, Upyard
+  aborts without overwriting the other change and asks you to reload and try
+  again.
+- **Modes without a per-user auth store.** If `auth.mode` is `"password"`
+  without `auth.store_file` (for example `password_hash_file` only), `/account`
+  shows your inherited instance zone and notes that `auth.store_file` is
+  required to save a personal override. In `trusted_proxy` and `none` modes
+  there is no per-user auth store or `/account` page; every view uses the
+  instance `timezone`.
 
 ## Auth store migration
 
@@ -182,8 +208,7 @@ looks off by an hour, check the other system's time-zone setting first.
 
 !!! question "Can I display times in my local time zone?"
     Yes — set the top-level `timezone` to your IANA zone for the whole
-    instance, and every UI timestamp renders in that zone with a zone label and
-    the exact UTC instant on hover. Per-user overrides stored in the auth store
-    are already honored per request; the account-page UI control for setting or
-    clearing your personal override is not added yet and lands in a follow-up
-    update.
+    instance, and/or set a personal IANA override (including `UTC`) on
+    `/account` when `auth.store_file` is configured. Every UI timestamp renders
+    in your effective zone with a zone label and the exact UTC instant on
+    hover, while storage, APIs, MCP, and audit logs stay in UTC.

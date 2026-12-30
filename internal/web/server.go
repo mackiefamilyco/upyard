@@ -97,6 +97,7 @@ type Server struct {
 	trustedProxy    *auth.TrustedProxyChecker
 	clientProxy     *auth.TrustedProxyChecker
 	authReloader    *authstore.Reloader
+	authStoreUpdate func(now time.Time, fn func(doc *authstore.Document) error) (string, bool, error)
 	passkeys        *auth.PasskeyManager
 	verifySem       chan struct{}
 
@@ -348,6 +349,7 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("/change-password", s.handleChangePassword)
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/account", s.handleAccount)
+	mux.HandleFunc("/account/timezone", s.handleAccountTimezone)
 	mux.HandleFunc("/account/reauth/passkey/begin", s.handlePasskeyReauthBegin)
 	mux.HandleFunc("/account/reauth/passkey/finish", s.handlePasskeyReauthFinish)
 	mux.HandleFunc("/account/passkeys/register/begin", s.handlePasskeyRegisterBegin)
@@ -532,7 +534,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	wall := r.URL.Query().Get("view") == "wall"
 	filter := strings.TrimSpace(r.URL.Query().Get("instance"))
 	snap := s.store.Snapshot(s.now())
-	loc := s.effectiveTimezone(sess, nil, wall)
+	loc := s.effectiveTimezone(sess, nil)
 	payload, valid := BuildStatusPayloadInLocation(snap, filter, loc)
 	payload.selectCertificates(s.certExpiryDays)
 	if r.URL.Query().Get("status") == "down" {
@@ -598,10 +600,9 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wall := r.URL.Query().Get("view") == "wall"
 	filter := strings.TrimSpace(r.URL.Query().Get("instance"))
 	snap := s.store.Snapshot(s.now())
-	loc := s.effectiveTimezone(sess, nil, wall)
+	loc := s.effectiveTimezone(sess, nil)
 	payload, valid := BuildStatusPayloadInLocation(snap, filter, loc)
 	payload.selectCertificates(s.certExpiryDays)
 	if r.URL.Query().Get("status") == "down" {
@@ -1494,16 +1495,16 @@ func allowMethods(w http.ResponseWriter, r *http.Request, allowed ...string) boo
 
 // effectiveTimezone resolves the display time zone for a single request
 // without mutating any shared server state:
-//   - Wall mode and anonymous / trusted-proxy requests always use the instance
-//     default (cfg.TimezoneLocation, defaulting to UTC).
 //   - Signed-in users use their per-user authstore override when set, falling
 //     back to the instance default when unset, unknown, or unreadable.
-func (s *Server) effectiveTimezone(sess *auth.Session, authDoc *authstore.Document, wall bool) *time.Location {
+//   - Anonymous and trusted-proxy requests (no per-user auth store) always use
+//     the instance default (cfg.TimezoneLocation, defaulting to UTC).
+func (s *Server) effectiveTimezone(sess *auth.Session, authDoc *authstore.Document) *time.Location {
 	instLoc := s.timezone
 	if instLoc == nil {
 		instLoc = time.UTC
 	}
-	if wall || sess == nil || strings.TrimSpace(sess.Username) == "" {
+	if sess == nil || strings.TrimSpace(sess.Username) == "" {
 		return instLoc
 	}
 	doc := authDoc
