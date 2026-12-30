@@ -350,6 +350,10 @@ Key settings:
 - `instances`: One or more Uptime Kuma origins (`https://` required unless `allow_http: true`), each with a unique `name` and exactly one of `api_key_file` (`0600`) or `api_key_env`. `HTTP_PROXY` / `HTTPS_PROXY` environment variables are not used for instance polling.
 - Set `"link_url": "https://status.example.com/kuma"` on an instance to give viewers a browser address while keeping its polling origin private. Omitting it exposes `url` as the link base. Instance and monitor names marked ↗ open Uptime Kuma in a new tab. **Filter** limits the Upyard view, **Monitors** toggles the group, and the target link opens the monitored service.
 
+## Webhook alerts (v0.2.0, in progress)
+
+An optional top-level `alerts` object will let Upyard post up/down changes to Discord or ntfy. It is off by default and existing configs are unaffected. In this step only configuration, validation and the locked-down client exist: nothing is wired into polling and nothing is sent. Destination addresses, topics and tokens live in private files (`0600`) referenced from the server config only. See [docs/configuration.md](docs/configuration.md#alerts-object-optional-webhook-alerts) and the security notes in [docs/security.md](docs/security.md).
+
 ## Time zones
 
 Upyard stores and compares all times in UTC — that never changes. What you can configure is how times are *displayed* and how application logs are *stamped*:

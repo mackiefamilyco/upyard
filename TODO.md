@@ -6,6 +6,13 @@
 - [x] Monitor search (`q=`) and tag filter (`tag=`) combined with instance and Down only filters, preserved across auto-refresh.
 - [x] Filter follow-ups: tag list refreshed from `/api/status` (`all_tags`), unknown tags stay selected, wall mode ignores `q`/`tag`, server/JS search sanitising aligned, empty state updated in place, `unavailable` uptime never labelled last known.
 
+## v0.2.0 webhook alerts (unreleased, branch feat/v0.2.0-alerts)
+
+- [x] (a) Config (`alerts` object, off by default), private secret file loading, destination validation, locked-down POST-only client with dial-time address policy and payload builders. Nothing wired into polling; nothing sent.
+- [ ] (b) State tracking by stable monitor identity (up/down changes only, outage grouping).
+- [ ] (c) Delivery worker: bounded queue, retries, per-period cap, text neutralization, "alerts failing" status, CLI test command.
+- [ ] (d) User documentation and audit snapshot of alert settings.
+
 ## Docker wizard documentation (v0.1.0)
 
 - [x] Wizard users have one dedicated Compose file (`deploy/compose.wizard.yml`, no `./secrets` mount) and a hardened standalone `docker run` command, with start and sign-in steps on every wizard page; scripted wizard examples no longer contain secrets in the command text.

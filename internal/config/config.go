@@ -111,6 +111,7 @@ type Config struct {
 	Auth                AuthConfig
 	Audit               AuditConfig
 	MCP                 MCPConfig
+	Alerts              AlertsConfig
 	Instances           []InstanceConfig
 }
 
@@ -248,6 +249,7 @@ type rawConfig struct {
 	Auth           *rawAuthConfig      `json:"auth"`
 	Audit          *rawAuditConfig     `json:"audit"`
 	MCP            *rawMCPConfig       `json:"mcp"`
+	Alerts         *rawAlertsConfig    `json:"alerts"`
 	Instances      []rawInstanceConfig `json:"instances"`
 }
 
@@ -481,6 +483,12 @@ func buildConfig(raw rawConfig, baseDir string, lookup func(string) (string, boo
 		return nil, err
 	}
 	cfg.MCP = mcpCfg
+
+	alertsCfg, err := buildAlerts(raw.Alerts, baseDir)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Alerts = alertsCfg
 
 	if err := applyEnvOverrides(cfg, lookup); err != nil {
 		return nil, err

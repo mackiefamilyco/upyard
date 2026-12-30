@@ -32,6 +32,7 @@ See [config.example.json](https://github.com/mackiefamilyco/upyard/blob/main/con
 | `auth` | object | `{"mode":"none"}` | see below | Dashboard authentication settings. |
 | `audit` | object | see below | — | Append-only security audit log settings. |
 | `mcp` | object | disabled | — | Optional read-only MCP over HTTP settings. |
+| `alerts` | object | disabled | — | Optional webhook alerts (v0.2.0, in progress). See [`alerts` Object](#alerts-object-optional-webhook-alerts). |
 | `instances` | array | **required** | — | One or more Uptime Kuma instances to poll. |
 
 Relative file paths inside the JSON config are resolved relative to the directory containing the config file.
@@ -95,6 +96,52 @@ MCP over HTTP is **disabled** unless `mcp.http_enabled` is `true`. Standalone st
 | `bearer_token_env` | string | `""` | Environment variable name holding the bearer token. |
 | `allowed_hosts` | []string | **required** | Non-empty allowlist of accepted HTTP `Host` header values (e.g. `["127.0.0.1:8080"]`). Requests with any other `Host` are rejected (`403`). |
 | `allowed_origins` | []string | `[]` | Optional allowlist of accepted `Origin` header origins (`scheme://host[:port]`). Whenever an `Origin` header is present, missing/empty/unknown origins are rejected (`403`). |
+
+## `alerts` Object (Optional Webhook Alerts)
+
+*v0.2.0, work in progress.* This release step adds only configuration, secret loading, destination validation and the locked-down outbound client. **Nothing is sent yet**: alerts are not wired into polling, so enabling them has no runtime effect until the delivery parts land. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change or test one.
+
+Alerts are off unless `alerts.enabled` is `true`. Configs without an `alerts` object behave exactly as before. While alerts are off, `destinations` is not validated and no secret file is read. Unknown fields are rejected.
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Master switch. When `true`, at least one destination is required. |
+| `queue_size` | integer | `100` | Bounded in-memory queue (1–1000). |
+| `max_per_period` | integer | `20` | Messages per destination per `period` before messages are grouped (1–1000). |
+| `period` | duration | `"1h"` | Rate-limit window (`1m`–`24h`). |
+| `destinations` | array | — | 1–8 destinations (below). |
+
+### `alerts.destinations[]` Items
+
+| Field | Type | Applies to | Notes |
+| --- | --- | --- | --- |
+| `label` | string | all | Required, unique, `^[A-Za-z0-9._-]{1,64}$`. The only destination identifier ever logged or shown. |
+| `type` | string | all | `"discord"` or `"ntfy"`. |
+| `url_file` | string | discord | Private file holding the webhook URL. |
+| `server` | string | ntfy | Origin only: `https://host[:port]` (no path, query, fragment or userinfo). Any admin-chosen host; not a secret. |
+| `topic_file` | string | ntfy | Private file holding the topic (`^[-_A-Za-z0-9]{1,64}$`). **The topic is a secret**: anyone who knows the topic of an unprotected ntfy server can read its messages. |
+| `token_file` | string | ntfy | Optional private file with an access token, sent only to the configured `server`. |
+| `include_monitor_names` | bool | all | Default `true`. Set `false` to send "A monitor on <instance> is down" instead. Names go to a third party and may contain hostnames. |
+| `allow_private_network` | bool | ntfy | Default `false`. Allows RFC 1918, `fc00::/7` and `100.64.0.0/10` addresses. Ignored for Discord, which must always resolve to public addresses. |
+| `allow_http` | bool | ntfy | Default `false`. Permits `http://` **only** when the dialed address is private, so it requires `allow_private_network`. Messages and any token then travel unencrypted; Upyard logs a startup warning. |
+| `ca_file` | string | all | Optional PEM CA bundle (same rules as the instance `ca_file`) for a private CA. There is no option to skip TLS verification. |
+
+Secret files (`url_file`, `topic_file`, `token_file`) are checked like API key files: regular file, no symlink, owned by the running user, mode `0600` or stricter. One trailing newline is removed. Errors name the field and path, never the contents.
+
+Discord URLs must be exactly `https://discord.com/api/webhooks/<digits>/<token>` (port 443 only if any; no userinfo, query or fragment; lookalike or `xn--` hosts are rejected).
+
+Never reachable, whatever the settings: loopback, link-local, unspecified, multicast, broadcast, and the cloud metadata addresses `169.254.169.254`, `fd00:ec2::254`, `100.100.100.200` and `168.63.129.16`. IPv4-mapped (`::ffff:a.b.c.d`), NAT64 (`64:ff9b::/96`), 6to4 and Teredo addresses are unwrapped first. The check runs on the actual address of every connection attempt (including each address of a multi-address name and every retry), so DNS changes between attempts cannot bypass it.
+
+```json
+"alerts": {
+  "enabled": true,
+  "destinations": [
+    {"label": "ops-chat", "type": "discord", "url_file": "/run/secrets/alert_discord_url", "include_monitor_names": false},
+    {"label": "phone", "type": "ntfy", "server": "https://ntfy.example.org",
+     "topic_file": "/run/secrets/alert_ntfy_topic", "token_file": "/run/secrets/alert_ntfy_token"}
+  ]
+}
+```
 
 ## `instances[]` Items
 
