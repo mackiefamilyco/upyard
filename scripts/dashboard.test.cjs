@@ -500,3 +500,29 @@ async function testWallIgnoresFilters() {
   assert.equal(ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty"), undefined);
 }
 testWallIgnoresFilters();
+
+// With filters active and no monitors at all, JS shows the same filtered
+// empty-state wording as the server, not the generic or Down-only text.
+async function testFilterEmptyWithNoMonitors() {
+  const ctx = makeDashboardContext("?q=zzz");
+  ctx.payload = { signals: [], summary: {}, instances: [], certificates: [], all_tags: [], monitors: [] };
+  ctx.byId["monitor-search"].value = "zzz";
+  runDashboard(ctx);
+  await tick();
+  const panel = ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty");
+  const row = ctx.byId["monitor-table-body"].children.find((c) => c.id === "filter-empty-row");
+  assert.ok(panel && row);
+  assert.equal(ctx.byId["monitor-cards"].children.length, 1);
+  assert.equal(ctx.byId["monitor-table-body"].children.length, 1);
+}
+testFilterEmptyWithNoMonitors();
+
+// The narrow-phone wrap rule must come after the nowrap rules it overrides.
+function testNarrowStaleRuleOrder() {
+  const css = fs.readFileSync(__dirname + "/../web/static/style.css", "utf8");
+  const narrow = css.indexOf("@media (max-width: 30rem) {\n  .uptime-stale,");
+  assert.ok(narrow > 0);
+  assert.ok(narrow > css.indexOf("\n.num {"));
+  assert.ok(narrow > css.indexOf("\n.uptime-stale-note {"));
+}
+testNarrowStaleRuleOrder();

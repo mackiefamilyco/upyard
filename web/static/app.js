@@ -395,7 +395,6 @@
   // usable. Values are treated as untrusted: length-clamped, never parsed as
   // HTML, and a tag applies only when it matches a rendered option.
   var monitorFilter = { query: "", tag: "" };
-  var lastMonitorCount = 0;
   var filterEmptyPanel = null;
   var filterEmptyRow = null;
 
@@ -486,7 +485,7 @@
   // refreshes (renderMonitor* leave them alone) so the clear control keeps
   // keyboard focus; they are only removed when the filters match again.
   function setFilterEmptyState(anyMatch) {
-    var show = monitorFiltersActive() && lastMonitorCount > 0 && !anyMatch;
+    var show = monitorFiltersActive() && !anyMatch;
     var cardsBox = document.getElementById("monitor-cards");
     if (cardsBox) {
       if (show && !(filterEmptyPanel && filterEmptyPanel.parentNode === cardsBox)) {
@@ -729,6 +728,9 @@
     }
     clearExcept(container, filterEmptyPanel);
     if (monitors.length === 0) {
+      if (monitorFiltersActive()) {
+        return; // applyRowVisibility shows the filtered empty state, as the server does
+      }
       var empty = document.createElement("div");
       empty.className = "panel empty-state";
       empty.textContent = downOnly ? "No monitors reported down. Check instance reachability above." : "No monitors reported yet.";
@@ -795,6 +797,9 @@
     }
     clearExcept(tbody, filterEmptyRow);
     if (monitors.length === 0) {
+      if (monitorFiltersActive()) {
+        return;
+      }
       var trEmpty = document.createElement("tr");
       var tdEmpty = document.createElement("td");
       tdEmpty.colSpan = 9;
@@ -870,7 +875,6 @@
     renderInstances(data.instances);
     renderMonitorCards(data.monitors);
     renderMonitorTable(data.monitors);
-    lastMonitorCount = Array.isArray(data.monitors) ? data.monitors.length : 0;
     if (Array.isArray(data.all_tags)) {
       updateTagOptions(data.all_tags);
     }
