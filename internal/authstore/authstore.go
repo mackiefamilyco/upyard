@@ -63,9 +63,12 @@ type Document struct {
 }
 
 // User represents one account entry in the auth store.
-// Optional sections (Passkeys, TOTP, RecoveryCodes, Timezone) may be omitted
+// Optional sections (Passkeys, TOTP, RecoveryCodes) may be omitted
 // when reading and are preserved along with any unknown fields in Extra on
-// rewrite.
+// rewrite. Timezone is always written explicitly, even when empty: an empty
+// string means the user inherits the instance display zone from the config,
+// and the explicit marker keeps "no override yet" distinguishable from
+// "predates the per-user time-zone format" across releases.
 type User struct {
 	Username           string
 	Password           *PasswordCredential
@@ -73,7 +76,7 @@ type User struct {
 	Passkeys           json.RawMessage // JSON array (or omitted on read); WebAuthn passkeys
 	TOTP               json.RawMessage // JSON object or null (or omitted on read); TOTP 2FA
 	RecoveryCodes      json.RawMessage // JSON array (or omitted on read); hashed recovery codes
-	// Timezone is the optional per-user display time-zone override ("UTC" or a
+	// Timezone is the per-user display time-zone override ("UTC" or a
 	// canonical IANA name such as "Europe/Berlin"); empty means the user
 	// inherits the instance display zone from the config.
 	Timezone string
@@ -429,9 +432,12 @@ func encodeUser(u User) ([]byte, error) {
 	}
 
 	extraKeys := sortedKeys(u.Extra)
-	hasTimezone := strings.TrimSpace(u.Timezone) != ""
-	if hasTimezone {
-		if _, err := tz.Validate(u.Timezone); err != nil {
+	// The per-user time zone is written explicitly on every user — including
+	// the empty "inherit the instance default" marker — so the on-disk schema
+	// is unambiguous and migrations can be detected per user.
+	timezone := strings.TrimSpace(u.Timezone)
+	if timezone != "" {
+		if _, err := tz.Validate(timezone); err != nil {
 			return nil, fmt.Errorf("invalid timezone: %w", err)
 		}
 	}
@@ -445,11 +451,9 @@ func encodeUser(u User) ([]byte, error) {
 	}
 	writeKeyValue(&buf, "  ", "passkeys", pkFormatted, true)
 	writeKeyValue(&buf, "  ", "totp", totpFormatted, true)
-	writeKeyValue(&buf, "  ", "recovery_codes", rcFormatted, hasTimezone || len(extraKeys) > 0)
-	if hasTimezone {
-		zoneJSON, _ := json.Marshal(u.Timezone)
-		writeKeyValue(&buf, "  ", "timezone", zoneJSON, len(extraKeys) > 0)
-	}
+	writeKeyValue(&buf, "  ", "recovery_codes", rcFormatted, true)
+	zoneJSON, _ := json.Marshal(timezone)
+	writeKeyValue(&buf, "  ", "timezone", zoneJSON, len(extraKeys) > 0)
 
 	for i, k := range extraKeys {
 		val, err := formatRaw(u.Extra[k], "  ")
@@ -771,22 +775,27 @@ func createBackupFile(srcPath string, now time.Time) (string, error) {
 // schema in place, safely and idempotently. Schema additions are additive and
 // forward-compatible, so this never bumps the store version: every user,
 // password hash, passkey, TOTP secret, recovery code and unknown field is
-// preserved byte-for-byte semantically, and a store written by an older
-// release is rewritten only to add the new canonical layout (for example the
-// optional per-user "timezone" field or optional sections an older file did
-// not carry). Sessions live in server memory, not in the store, so none are
-// touched.
+// preserved byte-for-byte semantically. Sessions live in server memory, not in
+// the store, so none are touched.
 //
-// Safety properties:
+// The current schema is defined by an explicit per-user "timezone" field on
+// every user: either a validated zone name (the per-user override) or the
+// empty string ("inherit the instance display zone"). Detection is schema
+// driven, not byte driven:
+//   - A store in which every user already carries an explicit "timezone"
+//     string is left completely untouched — no rewrite and no backup — even
+//     when its bytes are not the canonical encoding (for example unusual
+//     whitespace). Repeated migrations are no-ops.
+//   - Every other existing store — including one written canonically by a
+//     release that predates the per-user field, or one that merely differs in
+//     whitespace — is migrated exactly once: a private (0600) backup of the
+//     exact on-disk bytes is written next to it first, then the store is
+//     rewritten atomically (temp file, fsync, rename, mode 0600) so each user
+//     gains the explicit marker. If the backup fails, the store is left
+//     untouched and the error is returned.
 //   - A missing path is a graceful no-op (fresh installs and auth modes
 //     without a store), reporting migrated == false and no error.
-//   - The store is only rewritten when the canonical encoding differs from
-//     the bytes on disk; otherwise nothing is written and no backup is made,
-//     so repeated migrations are no-ops.
-//   - Before rewriting an existing store, a private (0600) backup is written
-//     next to it. If the backup fails, the store is left untouched.
-//   - Writes are atomic (temp file + fsync + rename), and invalid or
-//     insecure-permission stores are refused without modification.
+//   - Invalid or insecure-permission stores are refused without modification.
 //
 // Rollback: stop Upyard and copy the returned backupPath over path (preserving
 // mode 0600), or restore the whole data directory from a pre-upgrade backup.
@@ -808,12 +817,16 @@ func Migrate(path string, now time.Time) (backupPath string, migrated bool, err 
 	if err != nil {
 		return "", false, fmt.Errorf("auth store %q: %w", path, err)
 	}
+	explicit, err := hasExplicitPerUserTimezones(raw)
+	if err != nil {
+		return "", false, fmt.Errorf("auth store %q: %w", path, err)
+	}
+	if explicit {
+		return "", false, nil
+	}
 	encoded, err := Encode(doc)
 	if err != nil {
 		return "", false, err
-	}
-	if bytes.Equal(encoded, raw) {
-		return "", false, nil
 	}
 
 	// The store needs normalizing: back up the exact on-disk bytes first. If
@@ -826,6 +839,45 @@ func Migrate(path string, now time.Time) (backupPath string, migrated bool, err 
 		return backupPath, false, err
 	}
 	return backupPath, true, nil
+}
+
+// hasExplicitPerUserTimezones reports whether every user object in the raw
+// store document carries an explicit "timezone" string field. An absent or
+// null field marks a store that predates the per-user time-zone format and
+// must be migrated. Parse has already validated the document before this
+// probe runs, so structurally unexpected values are treated as "not explicit"
+// and simply get normalized by the migration rewrite.
+func hasExplicitPerUserTimezones(raw []byte) (bool, error) {
+	var probe struct {
+		Users []map[string]json.RawMessage `json:"users"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return false, fmt.Errorf("probe per-user timezone fields: %w", err)
+	}
+	for _, user := range probe.Users {
+		tzRaw, ok := user["timezone"]
+		if !ok || isJSONNull(tzRaw) {
+			return false, nil
+		}
+		var zone string
+		if err := json.Unmarshal(tzRaw, &zone); err != nil {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// SaveFileAfterMigration atomically writes doc to path with mode 0600 without
+// creating another backup. It is only for call sites that ran Migrate on the
+// same file in the same operation: the migration already preserved the exact
+// pre-operation bytes (including every pre-migration byte) in a 0600 backup,
+// so a second backup here would pile up identical safety copies.
+func SaveFileAfterMigration(path string, doc *Document) error {
+	data, err := Encode(doc)
+	if err != nil {
+		return err
+	}
+	return writeAtomic0600(path, data)
 }
 
 func writeAtomic0600(targetPath string, data []byte) error {
@@ -1069,7 +1121,20 @@ func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPa
 		}
 	}
 
-	backupPath, err = SaveFile(r.storeFile, cloned, now)
+	// Never modify a store that has not been migrated to the per-user
+	// time-zone format without first preserving its exact pre-migration bytes:
+	// run the same migration as startup, then skip the second backup (the
+	// migration backup already holds the pre-operation bytes).
+	migBackup, migrated, merr := Migrate(r.storeFile, now)
+	if merr != nil {
+		return "", reloaded, merr
+	}
+	if migrated {
+		backupPath = migBackup
+		err = SaveFileAfterMigration(r.storeFile, cloned)
+	} else {
+		backupPath, err = SaveFile(r.storeFile, cloned, now)
+	}
 	if err != nil {
 		return backupPath, reloaded, err
 	}

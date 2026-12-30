@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -160,6 +161,64 @@ func withLogTimezone(w io.Writer, cfg *config.Config, logger *slog.Logger) *slog
 		return logger
 	}
 	return slog.New(newLogHandler(w, cfg.LogTimezoneLocation))
+}
+
+// migrateStoreFile normalizes the auth store to the current per-user
+// time-zone schema before anything caches it. This is a no-op for fresh
+// installs, auth modes without a store, and already-migrated stores (no
+// rewrite, no backup); an unmigrated store is backed up (0600) first and
+// rewritten atomically, and a backup failure leaves the store untouched.
+//
+// A read-only store or data directory is not fatal: the previous schema stays
+// fully readable, so startup continues with a warning and every user inherits
+// the instance display zone until the store is migrated (fix the permissions
+// and restart, or run an admin command once the directory is writable). Any
+// other migration error (invalid or insecure store) stops startup with the
+// store untouched. Returns false when startup must stop.
+func migrateStoreFile(logger *slog.Logger, storeFile string) bool {
+	backupPath, migrated, err := authstore.Migrate(storeFile, time.Now())
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			logger.Warn("auth store is read-only; continuing without migration",
+				slog.String("store_file", storeFile),
+				slog.String("error", err.Error()),
+			)
+			return true
+		}
+		logger.Error("auth store migration failed",
+			slog.String("store_file", storeFile),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if migrated {
+		logger.Info("migrated auth store to current schema",
+			slog.String("store_file", storeFile),
+			slog.String("backup", backupPath),
+		)
+	}
+	return true
+}
+
+// saveAdminStore writes doc to the configured auth store for an admin
+// recovery command. An unmigrated store is migrated first so its exact
+// pre-migration bytes are preserved in a 0600 backup before any modification;
+// the write then reuses that backup instead of piling up a second one, so at
+// most one backup is created per command. A migration or write error leaves
+// the store untouched and is returned.
+func saveAdminStore(logger *slog.Logger, storeFile string, doc *authstore.Document) (backupPath string, err error) {
+	migBackup, migrated, merr := authstore.Migrate(storeFile, time.Now())
+	if merr != nil {
+		return "", merr
+	}
+	if migrated {
+		logger.Info("migrated auth store to current schema",
+			slog.String("store_file", storeFile),
+			slog.String("backup", migBackup),
+		)
+		return migBackup, authstore.SaveFileAfterMigration(storeFile, doc)
+	}
+	return authstore.SaveFile(storeFile, doc, time.Now())
 }
 
 func printAdminUsage(w io.Writer) {
@@ -371,7 +430,7 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 			return 1
 		}
 
-		backupPath, err := authstore.SaveFile(cfg.Auth.StoreFile, doc, time.Now())
+		backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc)
 		if err != nil {
 			logger.Error("admin recovery failed",
 				slog.String("action", "reset-password"),
@@ -631,7 +690,7 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		return 0
 	}
 
-	backupPath, err := authstore.SaveFile(cfg.Auth.StoreFile, doc, time.Now())
+	backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc)
 	if err != nil {
 		logger.Error("admin recovery failed",
 			slog.String("action", "remove-passkeys"),
@@ -810,7 +869,7 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		return 0
 	}
 
-	backupPath, err := authstore.SaveFile(cfg.Auth.StoreFile, doc, time.Now())
+	backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc)
 	if err != nil {
 		logger.Error("admin recovery failed",
 			slog.String("action", "disable-2fa"),
@@ -968,24 +1027,11 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 	logger = withLogTimezone(stderr, cfg, logger)
 
 	// Normalize the auth store to the current additive schema before anything
-	// caches it. This is a no-op for fresh installs, auth modes without a
-	// store, and already-migrated stores (no rewrite, no backup); a legacy
-	// store is backed up (0600) first and rewritten atomically, and a backup
-	// failure aborts startup with the store untouched.
+	// caches it (see migrateStoreFile); a read-only store only produces a
+	// warning, never a startup failure.
 	if cfg.Auth.StoreFile != "" {
-		backupPath, migrated, merr := authstore.Migrate(cfg.Auth.StoreFile, time.Now())
-		if merr != nil {
-			logger.Error("auth store migration failed",
-				slog.String("store_file", cfg.Auth.StoreFile),
-				slog.String("error", merr.Error()),
-			)
+		if !migrateStoreFile(logger, cfg.Auth.StoreFile) {
 			return 1
-		}
-		if migrated {
-			logger.Info("migrated auth store to current schema",
-				slog.String("store_file", cfg.Auth.StoreFile),
-				slog.String("backup", backupPath),
-			)
 		}
 	}
 
@@ -1208,21 +1254,11 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	logger = withLogTimezone(stderr, cfg, logger)
 
 	// Normalize the auth store to the current additive schema before anything
-	// caches it; a no-op unless an existing store needs it (see runServe).
+	// caches it (see migrateStoreFile); a read-only store only produces a
+	// warning, never a startup failure.
 	if cfg.Auth.StoreFile != "" {
-		backupPath, migrated, merr := authstore.Migrate(cfg.Auth.StoreFile, time.Now())
-		if merr != nil {
-			logger.Error("auth store migration failed",
-				slog.String("store_file", cfg.Auth.StoreFile),
-				slog.String("error", merr.Error()),
-			)
+		if !migrateStoreFile(logger, cfg.Auth.StoreFile) {
 			return 1
-		}
-		if migrated {
-			logger.Info("migrated auth store to current schema",
-				slog.String("store_file", cfg.Auth.StoreFile),
-				slog.String("backup", backupPath),
-			)
 		}
 	}
 

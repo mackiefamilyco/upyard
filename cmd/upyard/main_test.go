@@ -69,7 +69,10 @@ func TestLogHandlerWithLogTimezoneEmitsNumericOffset(t *testing.T) {
 	if !strings.Contains(winter, "at=2026-01-15T07:00:00-05:00") {
 		t.Errorf("winter log missing -05:00 offset: %s", winter)
 	}
-	if !strings.Contains(winter, "time=2026-01-15T07:00:00-05:00") {
+	// The record time is the logging instant (today), not the attribute's
+	// instant: it must carry the zone's -05:00 numeric offset, whatever the
+	// wall-clock date is.
+	if !regexp.MustCompile(`time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?-05:00`).MatchString(winter) {
 		t.Errorf("winter record time missing -05:00 offset: %s", winter)
 	}
 	if strings.Contains(winter, "Z\"") || strings.Contains(winter, "=2026-01-15T12:00:00") {
@@ -1857,5 +1860,169 @@ func TestServeMigratesLegacyAuthStore(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("migrated store mode = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+// TestAdminResetPasswordMigratesUnmigratedStore covers the write-path
+// guarantee that a CLI admin command cannot modify an unmigrated store without
+// first taking the pre-migration backup: exactly one backup is created and it
+// holds the exact pre-command bytes.
+func TestAdminResetPasswordMigratesUnmigratedStore(t *testing.T) {
+	origHasher := adminHashPassword
+	adminHashPassword = func(pw string) (string, error) { return fastTestHash(t, pw), nil }
+	t.Cleanup(func() { adminHashPassword = origHasher })
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kuma.key"), []byte("uk2_admin_migrate_key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(dir, "auth.json")
+	legacy := []byte(`{
+	"version": 1,
+	"legacy_note": "written by v0.1.0",
+	"users": [
+		{
+			"username": "ops",
+			"password": {"algo": "argon2id", "hash": "` + fastTestHash(t, "old-ops-pass") + `"},
+			"passkeys": [{"id": "pk1"}],
+			"totp": null,
+			"recovery_codes": []
+		}
+	]
+}`)
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.json")
+	cfgJSON := `{
+		"listen_addr": "127.0.0.1:8080",
+		"auth": {"mode": "password", "username": "ops", "store_file": "auth.json"},
+		"instances": [{"name": "k1", "url": "https://kuma.example.com", "api_key_file": "kuma.key"}]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	newPass := "MigratedStoreNewPass123!"
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"admin", "reset-password", "--user", "ops", "-config", cfgPath}, strings.NewReader(newPass+"\n"), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("reset-password exit=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "migrated auth store to current schema") {
+		t.Errorf("stderr missing migration log line: %q", stderr.String())
+	}
+
+	// Exactly one backup, holding the exact pre-migration bytes.
+	backups, err := filepath.Glob(storePath + ".bak-*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 backup, got %v (err=%v)", backups, err)
+	}
+	backupBytes, err := os.ReadFile(backups[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backupBytes, legacy) {
+		t.Error("backup does not contain the exact pre-migration bytes")
+	}
+
+	// The store was migrated (explicit marker) and the mutation applied.
+	doc, err := authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if ok, err := doc.VerifyCredentials("ops", newPass); err != nil || !ok {
+		t.Fatalf("new password does not verify: ok=%v err=%v", ok, err)
+	}
+	if ok, _ := doc.VerifyCredentials("ops", "old-ops-pass"); ok {
+		t.Fatal("old password should no longer verify")
+	}
+	if !doc.MustChangePassword("ops") {
+		t.Fatal("must_change_password not set")
+	}
+	raw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"timezone": ""`)) {
+		t.Errorf("migrated store missing explicit timezone marker:\n%s", raw)
+	}
+	if got := string(doc.Extra["legacy_note"]); got != `"written by v0.1.0"` {
+		t.Errorf("legacy_note lost: %s", got)
+	}
+	if !strings.Contains(string(doc.Users[0].Passkeys), "pk1") {
+		t.Errorf("passkeys not preserved: %s", doc.Users[0].Passkeys)
+	}
+}
+
+// TestServeReadOnlyAuthStoreContinuesWithWarning covers the documented
+// read-only case: a store that cannot be backed up (read-only data directory)
+// must not stop startup; serve logs a warning, leaves the store bytes
+// untouched, and creates no backup.
+func TestServeReadOnlyAuthStoreContinuesWithWarning(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kuma.key"), []byte("uk2_readonly_key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(dir, "auth.json")
+	legacy := []byte(`{
+	"version": 1,
+	"users": [
+		{
+			"username": "admin",
+			"password": {"algo": "argon2id", "hash": "` + fastTestHash(t, "readonly-pass") + `"}
+		}
+	]
+}`)
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Occupy the listen port so serve stops right after startup processing,
+	// like TestServeMigratesLegacyAuthStore.
+	hold, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Close() }()
+	_, port, err := net.SplitHostPort(hold.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenCfgPath := filepath.Join(dir, "config-listen.json")
+	listenCfgJSON := `{
+		"listen_addr": "127.0.0.1:` + port + `",
+		"auth": {"mode": "password", "store_file": "auth.json"},
+		"instances": [{"name": "k1", "url": "http://127.0.0.1:1", "allow_http": true, "api_key_file": "kuma.key"}]
+	}`
+	if err := os.WriteFile(listenCfgPath, []byte(listenCfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Make the data directory read-only only after every fixture is in place.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	var stderr bytes.Buffer
+	code := run([]string{"serve", "-config", listenCfgPath}, strings.NewReader(""), &bytes.Buffer{}, &stderr)
+	if code == 0 {
+		t.Fatalf("serve unexpectedly succeeded; stderr=%q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "auth store is read-only; continuing without migration") {
+		t.Errorf("stderr missing read-only warning: %q", stderr.String())
+	}
+
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, legacy) {
+		t.Error("read-only store was modified")
+	}
+	backups, err := filepath.Glob(storePath + ".bak-*")
+	if err != nil || len(backups) != 0 {
+		t.Fatalf("expected no backups, got %v (err=%v)", backups, err)
 	}
 }

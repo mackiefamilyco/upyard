@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mackiefamilyco/upyard/internal/secret"
 )
 
 func TestUserTimezoneSetGetClear(t *testing.T) {
@@ -328,11 +330,17 @@ func TestMigrateLegacyStore(t *testing.T) {
 		t.Fatalf("migrated store permissions = %04o, want 0600", perm)
 	}
 
-	// Idempotency: a second run must not change data or create another backup.
+	// Every user must now carry the explicit per-user time-zone marker; the
+	// empty string means "inherit the instance default".
 	migratedBytes, err := os.ReadFile(storePath)
 	if err != nil {
 		t.Fatalf("read migrated store: %v", err)
 	}
+	if n := bytes.Count(migratedBytes, []byte(`"timezone": ""`)); n != 2 {
+		t.Fatalf("migrated store carries %d explicit timezone markers, want 2:\n%s", n, migratedBytes)
+	}
+
+	// Idempotency: a second run must not change data or create another backup.
 	backup2, migrated2, err := Migrate(storePath, time.Date(2026, 12, 29, 12, 1, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("second Migrate: %v", err)
@@ -509,5 +517,324 @@ func TestMigrateCanonicalStoreFromCurrentReleaseIsNoop(t *testing.T) {
 	}
 	if migrated || backupPath != "" {
 		t.Fatalf("Migrate on canonical store = (%q, %v), want no-op", backupPath, migrated)
+	}
+}
+
+// v010Bytes renders doc exactly as the v0.1.0 release wrote it: the canonical
+// encoding minus the explicit per-user "timezone" marker (which that release
+// did not know). Removing the marker can leave a dangling comma where it used
+// to be the last user field; the v0.1.0 encoder never wrote one there.
+func v010Bytes(t *testing.T, doc *Document) []byte {
+	t.Helper()
+	encoded, err := Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	lines := bytes.Split(encoded, []byte("\n"))
+	kept := make([][]byte, 0, len(lines))
+	for _, line := range lines {
+		trimmed := bytes.TrimSpace(line)
+		if bytes.Equal(trimmed, []byte(`"timezone": "",`)) || bytes.Equal(trimmed, []byte(`"timezone": ""`)) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	// The canonical encoder never emits a comma directly before a closing
+	// brace, so any such dangling comma is an artifact of the marker removal.
+	for i := 0; i+1 < len(kept); i++ {
+		if bytes.HasSuffix(kept[i], []byte(",")) {
+			next := bytes.TrimSpace(kept[i+1])
+			if bytes.Equal(next, []byte("}")) || bytes.Equal(next, []byte("},")) {
+				kept[i] = bytes.TrimSuffix(kept[i], []byte(","))
+			}
+		}
+	}
+	return bytes.Join(kept, []byte("\n"))
+}
+
+func TestMigrateStoreWrittenExactlyAsPreviousRelease(t *testing.T) {
+	// A store whose bytes are exactly what the previous release wrote — the
+	// canonical encoding of its time — previously skipped migration entirely
+	// because only byte differences triggered it. It must now be migrated so
+	// every user gains the explicit per-user time-zone marker.
+	doc, err := NewSeedDocument("admin", fastHash(t, "v010-admin-pass"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	doc.Users = append(doc.Users, User{
+		Username:           "operator",
+		Password:           &PasswordCredential{Algo: PasswordAlgoArgon2id, Hash: fastHash(t, "v010-operator-pass")},
+		MustChangePassword: true,
+	})
+	doc.Extra = map[string]json.RawMessage{"metadata": json.RawMessage(`{"created_by":"upyard-0.1.0"}`)}
+
+	legacy := v010Bytes(t, doc)
+	if bytes.Contains(legacy, []byte("timezone")) {
+		t.Fatalf("fixture unexpectedly contains a timezone marker:\n%s", legacy)
+	}
+	if _, err := Parse(legacy); err != nil {
+		t.Fatalf("legacy fixture does not parse: %v\n%s", err, legacy)
+	}
+
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+
+	backupPath, migrated, err := Migrate(storePath, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if !migrated {
+		t.Fatal("Migrate reported no change for an exact previous-release store")
+	}
+	backupBytes, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !bytes.Equal(backupBytes, legacy) {
+		t.Fatal("backup does not contain the exact pre-migration store bytes")
+	}
+
+	migratedBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read migrated store: %v", err)
+	}
+	if n := bytes.Count(migratedBytes, []byte(`"timezone": ""`)); n != 2 {
+		t.Fatalf("migrated store carries %d explicit timezone markers, want 2:\n%s", n, migratedBytes)
+	}
+
+	reloaded, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile migrated store: %v", err)
+	}
+	if !reloaded.MustChangePassword("operator") {
+		t.Fatal("must_change_password flag not preserved")
+	}
+	if got := string(reloaded.Extra["metadata"]); !strings.Contains(got, "upyard-0.1.0") {
+		t.Fatalf("document unknown field lost: %s", got)
+	}
+	for user, pw := range map[string]string{"admin": "v010-admin-pass", "operator": "v010-operator-pass"} {
+		if zone, _ := reloaded.UserTimezone(user); zone != "" {
+			t.Fatalf("%s gained a timezone override during migration: %q", user, zone)
+		}
+		if ok, err := reloaded.VerifyCredentials(user, pw); err != nil || !ok {
+			t.Fatalf("%s password no longer verifies after migration: ok=%v err=%v", user, ok, err)
+		}
+	}
+
+	// Idempotent: the second run changes nothing and adds no backup.
+	if _, migrated2, err := Migrate(storePath, time.Date(2026, 12, 29, 12, 1, 0, 0, time.UTC)); err != nil || migrated2 {
+		t.Fatalf("second Migrate = (%v), want no-op", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	backups := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "auth.json.bak-") {
+			backups++
+		}
+	}
+	if backups != 1 {
+		t.Fatalf("found %d backups, want exactly 1", backups)
+	}
+}
+
+func TestMigrateOlderStoreMissingOptionalFields(t *testing.T) {
+	// An older store may lack the optional sections entirely and even carry a
+	// null timezone left by hand-editing; migration must still produce the
+	// explicit per-user format while preserving credentials.
+	legacy := []byte(`{
+	"version": 1,
+	"users": [
+		{"username": "admin", "password": {"algo": "argon2id", "hash": "` + fastHash(t, "old-admin-pass").Value() + `"}},
+		{"username": "operator", "timezone": null, "password": {"algo": "argon2id", "hash": "` + fastHash(t, "old-operator-pass").Value() + `"}}
+	]
+}`)
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+
+	backupPath, migrated, err := Migrate(storePath, time.Now())
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if !migrated {
+		t.Fatal("Migrate reported no change for a store missing optional fields")
+	}
+	backupBytes, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !bytes.Equal(backupBytes, legacy) {
+		t.Fatal("backup does not contain the exact pre-migration store bytes")
+	}
+
+	migratedBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read migrated store: %v", err)
+	}
+	if n := bytes.Count(migratedBytes, []byte(`"timezone": ""`)); n != 2 {
+		t.Fatalf("migrated store carries %d explicit timezone markers, want 2 (null normalized):\n%s", n, migratedBytes)
+	}
+
+	reloaded, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile migrated store: %v", err)
+	}
+	// Optional sections the old store omitted are filled by the canonical layout.
+	admin := reloaded.Users[reloaded.FindUser("admin")]
+	if len(bytes.TrimSpace(admin.Passkeys)) == 0 || len(bytes.TrimSpace(admin.TOTP)) == 0 || len(bytes.TrimSpace(admin.RecoveryCodes)) == 0 {
+		t.Fatalf("optional sections not filled by canonical layout: passkeys=%s totp=%s recovery=%s", admin.Passkeys, admin.TOTP, admin.RecoveryCodes)
+	}
+	for user, pw := range map[string]string{"admin": "old-admin-pass", "operator": "old-operator-pass"} {
+		if ok, err := reloaded.VerifyCredentials(user, pw); err != nil || !ok {
+			t.Fatalf("%s password no longer verifies after migration: ok=%v err=%v", user, ok, err)
+		}
+	}
+}
+
+func TestMigrateCurrentSchemaStoreWithDifferentWhitespaceIsNoop(t *testing.T) {
+	// Migration is schema driven, not byte driven: a store already in the
+	// per-user time-zone format is left untouched even when its bytes are not
+	// the canonical encoding (here: compacted whitespace).
+	doc, err := NewSeedDocument("admin", fastHash(t, "ws-pass"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	if err := doc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+		t.Fatalf("SetUserTimezone: %v", err)
+	}
+	encoded, err := Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, encoded); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(storePath, compacted.Bytes(), 0o600); err != nil {
+		t.Fatalf("write store: %v", err)
+	}
+
+	backupPath, migrated, err := Migrate(storePath, time.Now())
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if migrated || backupPath != "" {
+		t.Fatalf("Migrate on schema-current store = (%q, %v), want no-op", backupPath, migrated)
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if !bytes.Equal(after, compacted.Bytes()) {
+		t.Fatal("Migrate rewrote a schema-current store that only differed in whitespace")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "auth.json.bak-") {
+			t.Fatalf("unexpected backup %q for schema-current store", e.Name())
+		}
+	}
+}
+
+func TestUpdateMigratesUnmigratedStoreWithSingleBackup(t *testing.T) {
+	// A write through Reloader.Update must migrate an unmigrated store first
+	// (preserving the exact pre-migration bytes in one 0600 backup) and must
+	// not pile up a second backup for the same operation.
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+
+	doc, err := NewSeedDocument("admin", fastHash(t, "pre-update-pass"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	legacy := v010Bytes(t, doc)
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+
+	rel, err := NewReloader(storePath, "", "admin", secret.Secret{})
+	if err != nil {
+		t.Fatalf("NewReloader: %v", err)
+	}
+	bak, _, err := rel.Update(now, func(d *Document) error {
+		return d.SetUserTimezone("admin", "Europe/Berlin")
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if bak == "" {
+		t.Fatal("Update returned no backup path for an unmigrated store")
+	}
+
+	// Exactly one backup, holding the exact pre-operation (pre-migration) bytes.
+	backups, err := filepath.Glob(storePath + ".bak-*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 backup, got %v (err=%v)", backups, err)
+	}
+	if backups[0] != bak {
+		t.Fatalf("Update backup path = %q, file on disk = %q", bak, backups[0])
+	}
+	backupBytes, err := os.ReadFile(backups[0])
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !bytes.Equal(backupBytes, legacy) {
+		t.Fatal("backup does not contain the exact pre-migration store bytes")
+	}
+
+	// The store carries both the mutation and the explicit marker format.
+	raw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if !bytes.Contains(raw, []byte(`"timezone": "Europe/Berlin"`)) {
+		t.Fatalf("timezone override missing from store after Update:\n%s", raw)
+	}
+	reloaded, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if ok, err := reloaded.VerifyCredentials("admin", "pre-update-pass"); err != nil || !ok {
+		t.Fatalf("password broken by Update: ok=%v err=%v", ok, err)
+	}
+
+	// A later write on the now-migrated store takes the normal single backup.
+	bak2, _, err := rel.Update(now.Add(time.Minute), func(d *Document) error {
+		return d.ClearUserTimezone("admin")
+	})
+	if err != nil || bak2 == "" {
+		t.Fatalf("second Update: bak=%q err=%v", bak2, err)
+	}
+	if bak2 == bak {
+		t.Fatal("second Update reused the migration backup path")
+	}
+	backups, err = filepath.Glob(storePath + ".bak-*")
+	if err != nil || len(backups) != 2 {
+		t.Fatalf("expected 2 backups total, got %v (err=%v)", backups, err)
+	}
+	final, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile final: %v", err)
+	}
+	if zone, _ := final.UserTimezone("admin"); zone != "" {
+		t.Fatalf("timezone override not cleared: %q", zone)
+	}
+	if ok, err := final.VerifyCredentials("admin", "pre-update-pass"); err != nil || !ok {
+		t.Fatalf("password broken after second Update: ok=%v err=%v", ok, err)
 	}
 }

@@ -54,19 +54,22 @@ equivalent to `"timezone": "UTC"` / no `log_timezone`.
 ## Per-user display zone
 
 Each signed-in user can carry a personal display-zone override in the versioned
-JSON auth store (`auth.store_file`), stored per user as an optional
-`timezone` field:
+JSON auth store (`auth.store_file`), stored per user as an explicit
+`timezone` field on every user:
 
-- **Absent or cleared** — the user sees the instance display zone
-  (`timezone`, default UTC).
-- **Set** — only that user's rendering changes; other users and every
-  credential (password hash, passkeys, TOTP secret, recovery codes) are
-  untouched.
+- **`"timezone": ""` (the default marker)** — the user sees the instance
+  display zone (`timezone`, default UTC).
+- **Set to a validated zone name** — only that user's rendering changes; other
+  users and every credential (password hash, passkeys, TOTP secret, recovery
+  codes) are untouched.
+
+Stores written before this field existed do not carry it yet; the migration
+below adds the explicit marker to every user (empty = inherit the instance
+zone). A `null` or absent field only exists in not-yet-migrated stores.
 
 The storage, validation and safe migration for this field ship in this
 release; the web UI for choosing a zone is wired in an upcoming release. Until
-then, new installs simply have no overrides and everyone sees the instance
-zone.
+then, everyone sees the instance zone.
 
 ## Auth store migration
 
@@ -74,23 +77,41 @@ The per-user field is an **additive, forward-compatible** change: the store
 version stays `1`, older binaries keep reading (and preserving) stores written
 by this release, and this release reads v0.1.0 stores unchanged.
 
-On startup (`upyard serve`, `upyard mcp`) Upyard normalizes an existing store
-to the current layout, but only when needed:
+Migration is **schema driven, not byte driven**. On startup (`upyard serve`,
+`upyard mcp`) Upyard migrates an existing store when — and only when — it is
+not yet in the per-user time-zone format:
 
 1. The store is read and parsed with the usual safety checks (regular file,
    mode `0600`, size cap). A missing store (fresh install) or an auth mode
    without `auth.store_file` is a graceful no-op.
-2. If the canonical encoding equals the bytes on disk, nothing happens — no
-   write, no backup. The migration is idempotent, so restarts and repeated
-   runs never change data or pile up backups.
-3. Otherwise a private (`0600`) backup of the exact previous bytes is written
-   next to the store as `auth.json.bak-<timestamp>`. If the backup fails, the
-   store is left completely untouched and startup stops with an error.
-4. The store is rewritten atomically (temp file, fsync, rename, mode `0600`).
-   Users, password hashes, passkeys, encrypted TOTP secrets, recovery codes,
-   forced-password-change flags and unknown fields are preserved. Sessions are
-   never stored in the auth store (they live in server memory), so the
-   migration cannot sign anyone out.
+2. If every user already carries an explicit `timezone` string, nothing
+   happens — no write, no backup — even when the bytes are not the canonical
+   encoding (for example unusual whitespace). The migration is idempotent, so
+   restarts and repeated runs never change data or pile up backups.
+3. Otherwise — including a store whose bytes are exactly what a previous
+   release wrote, or one with a `null` `timezone` — a private (`0600`) backup
+   of the exact previous bytes is written next to the store as
+   `auth.json.bak-<timestamp>`. If the backup fails, the store is left
+   completely untouched and startup stops with an error.
+4. The store is rewritten atomically (temp file, fsync, rename, mode `0600`)
+   so each user gains the explicit marker. Users, password hashes, passkeys,
+   encrypted TOTP secrets, recovery codes, forced-password-change flags and
+   unknown fields are preserved. Sessions are never stored in the auth store
+   (they live in server memory), so the migration cannot sign anyone out.
+
+The same guarantee covers every write path: CLI admin commands (`admin
+reset-password`, `admin remove-passkeys`, `admin disable-2fa`) and
+authenticated writes migrate an unmigrated store first and reuse that backup
+instead of creating a second one, so an unmigrated store is never modified
+without its pre-migration backup.
+
+**Read-only stores.** If the store or its data directory is read-only (for
+example a volume mounted read-only), the backup cannot be created. Startup is
+not stopped: Upyard logs a warning, keeps serving the previous schema, and
+every user inherits the instance display zone. Writes that would modify the
+store still fail with their usual error. To migrate later, make the directory
+writable (mode `0700`, store file `0600`, owned by the service user), restart
+Upyard — or run any admin command, which migrates before writing.
 
 **Rollback.** Stop Upyard, copy the backup path printed in the startup log
 over `auth.json` (keep mode `0600`), and start the previous release — the

@@ -1263,7 +1263,14 @@ func TestValidateCAFileSafety(t *testing.T) {
 }
 
 func TestTimeZoneConfig(t *testing.T) {
-	lookup := func(string) (string, bool) { return "uk2_test_secret", true }
+	// The lookup only answers for the instance API-key variable; the UPYARD_*
+	// override lookups must see an unset environment.
+	lookup := func(k string) (string, bool) {
+		if k == "K1_KEY" {
+			return "uk2_test_secret", true
+		}
+		return "", false
+	}
 	instance := `"instances":[{"name":"k1","url":"https://kuma.example.com","api_key_env":"K1_KEY"}]`
 
 	t.Run("defaults to UTC", func(t *testing.T) {
@@ -1310,25 +1317,27 @@ func TestTimeZoneConfig(t *testing.T) {
 	})
 
 	t.Run("rejected values", func(t *testing.T) {
+		// Each fragment is a partial top-level object closed by the instance
+		// fragment appended below.
 		cases := []struct {
 			json    string
 			wantErr string
 		}{
-			{`{"timezone":"Local"}`, "timezone"},
-			{`{"timezone":"local"}`, "timezone"},
-			{`{"timezone":"CET"}`, "timezone"},
-			{`{"timezone":"EST"}`, "timezone"},
-			{`{"timezone":"GMT"}`, "timezone"},
-			{`{"timezone":"+02:00"}`, "timezone"},
-			{`{"timezone":"-0500"}`, "timezone"},
-			{`{"timezone":""}`, "timezone"},
-			{`{"timezone":"Nope/Nowhere"}`, "timezone"},
-			{`{"timezone":"Europe//Berlin"}`, "timezone"},
-			{`{"log_timezone":"Local"}`, "log_timezone"},
-			{`{"log_timezone":"CET"}`, "log_timezone"},
-			{`{"log_timezone":"+02:00"}`, "log_timezone"},
-			{`{"log_timezone":""}`, "log_timezone"},
-			{`{"log_timezone":"Nope/Nowhere"}`, "log_timezone"},
+			{`{"timezone":"Local"`, "timezone"},
+			{`{"timezone":"local"`, "timezone"},
+			{`{"timezone":"CET"`, "timezone"},
+			{`{"timezone":"EST"`, "timezone"},
+			{`{"timezone":"GMT"`, "timezone"},
+			{`{"timezone":"+02:00"`, "timezone"},
+			{`{"timezone":"-0500"`, "timezone"},
+			{`{"timezone":""`, "timezone"},
+			{`{"timezone":"Nope/Nowhere"`, "timezone"},
+			{`{"timezone":"Europe//Berlin"`, "timezone"},
+			{`{"log_timezone":"Local"`, "log_timezone"},
+			{`{"log_timezone":"CET"`, "log_timezone"},
+			{`{"log_timezone":"+02:00"`, "log_timezone"},
+			{`{"log_timezone":""`, "log_timezone"},
+			{`{"log_timezone":"Nope/Nowhere"`, "log_timezone"},
 		}
 		for _, tc := range cases {
 			_, err := LoadBytes([]byte(tc.json+`,`+instance+`}`), "", lookup)
