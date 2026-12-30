@@ -16,7 +16,7 @@ Uptime Kuma rate-limits `/metrics` to about 60 requests per minute; the 60 s def
 Instances that expose the Prometheus `/metrics` endpoint with an API key. Note that on Uptime Kuma v2 the first API key disables username/password access to `/metrics`, and on v3 `/metrics` is off until enabled in Uptime Kuma settings.
 
 **Can Upyard alert me when a monitor goes down?**
-Yes. v0.2.0 can send up/down messages to Discord and ntfy; see [Webhook alerts](../alerts.md). It is off by default and shouldn't be your only alerting, because Upyard can't alert if it or its host is down. The dashboard also offers opt-in desktop notifications while a tab is open (see [Notifications](notifications.md)). For real alerting use Uptime Kuma's own notification channels.
+Yes. v0.2.0 can send up/down messages to Discord and ntfy; see [Webhook alerts](../alerts.md). Alerts go through Discord or the ntfy server you choose, so those services receive the instance names and, unless you turn monitor names off, the monitor names. It is off by default and shouldn't be your only alerting, because Upyard can't alert if it or its host is down. The dashboard also offers opt-in desktop notifications while a tab is open (see [Notifications](notifications.md)). For real alerting use Uptime Kuma's own notification channels.
 
 **Does Upyard store monitor history?**
 Only in memory: `history_length` samples per monitor (default 60) for the heartbeat bars. No monitor data is written to disk; the only disk writes are append-only audit log entries and auth store updates.
