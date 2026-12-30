@@ -61,7 +61,7 @@
   <p class="lead">Password sign-in requires a 6-digit code from your authenticator app or a one-time recovery code.</p>
   <div class="totp-meta">
     {{- if .TOTP.EnabledAtDisplay}}
-    <span>Enabled: <time datetime="{{.TOTP.EnabledAtTitle}}" title="{{.TOTP.EnabledAtTitle}}">{{.TOTP.EnabledAtDisplay}}</time></span>
+    <span>Enabled: {{timeTag "" .TOTP.EnabledAtTitle .TOTP.EnabledAtDisplay}}</span>
     {{- end}}
     <span>Recovery codes remaining: <strong>{{.TOTP.RemainingCodes}}</strong></span>
     <span>Secret storage: Encrypted at rest (AES-256-GCM via <code>auth.store_key_file</code>)</span>
@@ -210,9 +210,9 @@
         <div class="passkey-info">
           <strong class="passkey-name">{{.Name}}</strong>
           <div class="passkey-meta">
-            <span>Added: <time datetime="{{.CreatedAtTitle}}" title="{{.CreatedAtTitle}}">{{.CreatedAtDisplay}}</time></span>
+            <span>Added: {{timeTag "" .CreatedAtTitle .CreatedAtDisplay}}</span>
             {{- if .LastUsedAtDisplay}}
-            <span>Last used: <time datetime="{{.LastUsedAtTitle}}" title="{{.LastUsedAtTitle}}">{{.LastUsedAtDisplay}}</time></span>
+            <span>Last used: {{timeTag "" .LastUsedAtTitle .LastUsedAtDisplay}}</span>
             {{- end}}
           </div>
         </div>

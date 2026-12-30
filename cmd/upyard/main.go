@@ -1114,6 +1114,7 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 	webSrv, err := web.New(web.Options{
 		ListenAddr:     cfg.ListenAddr,
 		Auth:           cfg.Auth,
+		Timezone:       cfg.TimezoneLocation,
 		CertExpiryDays: cfg.CertExpiryDays,
 		PollInterval:   cfg.PollInterval,
 		TLSEnabled:     tlsEnabled,

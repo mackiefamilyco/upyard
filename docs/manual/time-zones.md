@@ -51,6 +51,38 @@ Accepted values are only `UTC` or valid **IANA** time-zone names such as
 Existing v0.1.0 configs keep working unchanged: omitting both fields is
 equivalent to `"timezone": "UTC"` / no `log_timezone`.
 
+## Display timestamps in the UI
+
+Every timestamp shown in the dashboard and account UI renders in the request's
+**effective display time zone** — never the browser or server local clock:
+
+- **Signed-in users** (`auth.mode: "password"`): uses the user's personal
+  override in `auth.store_file` when set, otherwise the instance `timezone`
+  (default `UTC`).
+- **Anonymous views, trusted-proxy views, and wall mode (`/?view=wall`)**:
+  always use the instance `timezone` (default `UTC`), so shared wall displays
+  stay consistent and never inherit one signed-in user's personal preference.
+- **Every UI timestamp** — dashboard **Updated**, **Last checked** (relative
+  age paired with the absolute time in parentheses), **Pinned certificate
+  expiry**, and account-page **TOTP Enabled** and **Passkey Added / Last
+  used** — renders through a single escaped helper with one zone label
+  (the IANA abbreviation such as `UTC`, `CET`, `CEST`, `EST`, `EDT`, or an
+  explicit numeric offset such as `+08:00` when the zone database uses numeric
+  labels) and puts the exact UTC RFC 3339 instant in both the `datetime`
+  attribute and hover `title`.
+- **Auto-refresh and wall mode**: `app.js` updates dashboard and wall-mode
+  timestamps in the same effective zone on every refresh (wall mode requests
+  `/api/status` with `view=wall` so it stays on the instance zone).
+- **DST-aware per instant**: each timestamp is converted using the zone's
+  offset at that specific instant, so winter and summer timestamps shown on
+  the same page each carry the right offset and label (for example `CET` for a
+  winter check and `CEST` for a summer certificate expiry).
+- **APIs, storage, and exports stay in UTC**: stored data, machine-readable
+  JSON API fields (`generated_at`, `last_poll`, `last_success`,
+  `pinned_expiry` on `/api/status`, plus `/account/passkeys/register/finish`),
+  all MCP tool responses, and the append-only audit log always remain in UTC
+  (RFC 3339 with trailing `Z`).
+
 ## Per-user display zone
 
 Each signed-in user can carry a personal display-zone override in the versioned
@@ -59,17 +91,19 @@ JSON auth store (`auth.store_file`), stored per user as an explicit
 
 - **`"timezone": ""` (the default marker)** — the user sees the instance
   display zone (`timezone`, default UTC).
-- **Set to a validated zone name** — only that user's rendering changes; other
-  users and every credential (password hash, passkeys, TOTP secret, recovery
-  codes) are untouched.
+- **Set to a validated zone name** — only that user's dashboard and account
+  timestamps change (wall mode keeps using the instance zone); other users and
+  every credential (password hash, passkeys, TOTP secret, recovery codes) are
+  untouched. An explicit `"UTC"` override lets a user stay in UTC even when
+  the instance default is a regional zone.
 
 Stores written before this field existed do not carry it yet; the migration
 below adds the explicit marker to every user (empty = inherit the instance
 zone). A `null` or absent field only exists in not-yet-migrated stores.
 
-The storage, validation and safe migration for this field ship in this
-release; the web UI for choosing a zone is wired in an upcoming release. Until
-then, everyone sees the instance zone.
+The storage, validation, safe migration, and per-request UI rendering for this
+field all ship in v0.1.0; the account-page UI control for setting and clearing
+a user's override is not wired yet and lands in a follow-up update.
 
 ## Auth store migration
 
@@ -148,6 +182,8 @@ looks off by an hour, check the other system's time-zone setting first.
 
 !!! question "Can I display times in my local time zone?"
     Yes — set the top-level `timezone` to your IANA zone for the whole
-    instance. Per-user display preferences are stored in the auth store as of
-    this release; the dashboard UI for changing them lands in an upcoming
-    release.
+    instance, and every UI timestamp renders in that zone with a zone label and
+    the exact UTC instant on hover. Per-user overrides stored in the auth store
+    are already honored per request; the account-page UI control for setting or
+    clearing your personal override is not added yet and lands in a follow-up
+    update.

@@ -25,6 +25,7 @@ import (
 	"github.com/mackiefamilyco/upyard/internal/config"
 	"github.com/mackiefamilyco/upyard/internal/metrics"
 	"github.com/mackiefamilyco/upyard/internal/state"
+	"github.com/mackiefamilyco/upyard/internal/tz"
 	"github.com/mackiefamilyco/upyard/internal/version"
 	webassets "github.com/mackiefamilyco/upyard/web"
 )
@@ -59,6 +60,7 @@ var errAuthStoreChanged = errors.New("auth store changed during update")
 type Options struct {
 	ListenAddr     string
 	Auth           config.AuthConfig
+	Timezone       *time.Location
 	CertExpiryDays int
 	PollInterval   time.Duration
 	TLSEnabled     bool
@@ -76,6 +78,7 @@ type Server struct {
 	updates        releaseCache
 	listenAddr     string
 	authCfg        config.AuthConfig
+	timezone       *time.Location
 	tlsEnabled     bool
 	certExpiryDays int
 	refreshSeconds int
@@ -244,9 +247,15 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("load embedded static assets: %w", err)
 	}
 
+	tzLoc := opts.Timezone
+	if tzLoc == nil {
+		tzLoc = time.UTC
+	}
+
 	s := &Server{
 		listenAddr:         listenAddr,
 		authCfg:            authCfg,
+		timezone:           tzLoc,
 		tlsEnabled:         opts.TLSEnabled,
 		certExpiryDays:     opts.CertExpiryDays,
 		refreshSeconds:     refreshSec,
@@ -520,9 +529,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wall := r.URL.Query().Get("view") == "wall"
 	filter := strings.TrimSpace(r.URL.Query().Get("instance"))
 	snap := s.store.Snapshot(s.now())
-	payload, valid := BuildStatusPayload(snap, filter)
+	loc := s.effectiveTimezone(sess, nil, wall)
+	payload, valid := BuildStatusPayloadInLocation(snap, filter, loc)
 	payload.selectCertificates(s.certExpiryDays)
 	if r.URL.Query().Get("status") == "down" {
 		payload.filterDown()
@@ -540,7 +551,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		StatusPayload: payload,
 	}
 
-	data.Wall = r.URL.Query().Get("view") == "wall"
+	data.Wall = wall
 	if !data.Wall && data.ShowAccount {
 		s.applyNotices(&data.basePageData, sess.Username)
 	}
@@ -582,13 +593,16 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := s.requireAuth(w, r, true); !ok {
+	sess, ok := s.requireAuth(w, r, true)
+	if !ok {
 		return
 	}
 
+	wall := r.URL.Query().Get("view") == "wall"
 	filter := strings.TrimSpace(r.URL.Query().Get("instance"))
 	snap := s.store.Snapshot(s.now())
-	payload, valid := BuildStatusPayload(snap, filter)
+	loc := s.effectiveTimezone(sess, nil, wall)
+	payload, valid := BuildStatusPayloadInLocation(snap, filter, loc)
 	payload.selectCertificates(s.certExpiryDays)
 	if r.URL.Query().Get("status") == "down" {
 		payload.filterDown()
@@ -1478,9 +1492,56 @@ func allowMethods(w http.ResponseWriter, r *http.Request, allowed ...string) boo
 	return false
 }
 
+// effectiveTimezone resolves the display time zone for a single request
+// without mutating any shared server state:
+//   - Wall mode and anonymous / trusted-proxy requests always use the instance
+//     default (cfg.TimezoneLocation, defaulting to UTC).
+//   - Signed-in users use their per-user authstore override when set, falling
+//     back to the instance default when unset, unknown, or unreadable.
+func (s *Server) effectiveTimezone(sess *auth.Session, authDoc *authstore.Document, wall bool) *time.Location {
+	instLoc := s.timezone
+	if instLoc == nil {
+		instLoc = time.UTC
+	}
+	if wall || sess == nil || strings.TrimSpace(sess.Username) == "" {
+		return instLoc
+	}
+	doc := authDoc
+	if doc == nil {
+		if s.authReloader == nil {
+			return instLoc
+		}
+		var err error
+		doc, err = s.syncCredentials()
+		if err != nil {
+			s.logger.Warn("failed to load auth store for display timezone; falling back to instance zone",
+				slog.String("error", err.Error()),
+			)
+			return instLoc
+		}
+	}
+	if doc == nil {
+		return instLoc
+	}
+	zoneName, err := doc.UserTimezone(sess.Username)
+	if err != nil || zoneName == "" {
+		return instLoc
+	}
+	loc, err := tz.Load(zoneName)
+	if err != nil {
+		s.logger.Warn("invalid per-user display timezone; falling back to instance zone",
+			slog.String("username", sess.Username),
+			slog.String("error", err.Error()),
+		)
+		return instLoc
+	}
+	return loc
+}
+
 func parsePageTemplate(files ...string) (*template.Template, error) {
 	tmpl, err := template.New("layout").Funcs(template.FuncMap{
 		"buildVersion": func() string { return "v" + strings.TrimPrefix(strings.TrimSpace(version.Version), "v") },
+		"timeTag":      renderTimeTag,
 	}).ParseFS(webassets.Assets, files...)
 	if err != nil {
 		return nil, fmt.Errorf("parse templates %v: %w", files, err)

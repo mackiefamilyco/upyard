@@ -14,7 +14,7 @@ Wall mode is the always-on display view for kiosks, TVs, and NOC screens: open *
 
 - **Pause to read, resume to refresh.** Use the pause control to freeze a snapshot for reading or screenshots, then resume to fetch fresh data.
 - **Light/dark follows the browser.** The pre-paint theme initialization honors `prefers-color-scheme`, and the theme toggle is available in the header where shown; pick dark for TV walls.
-- Wall mode renders the same UTC-labeled timestamps as the dashboard — hover any timestamp for the exact instant. See [Time zones](time-zones.md).
+- Wall mode renders timestamps in the instance display `timezone` (default UTC) with a zone label and the exact UTC instant on hover — even when viewed by a signed-in user with a personal override, including across auto-refreshes. See [Time zones](time-zones.md).
 - Unreachable or stale instances show no heartbeat bars or certificate warnings, exactly like the dashboard.
 
 For everyday interactive use, the regular dashboard offers the monitor table, certificate warning strip, filters, and display toggles.

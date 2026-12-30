@@ -1037,7 +1037,7 @@ func TestDashboardOrderingUnreachableFilterAndNoInlineScripts(t *testing.T) {
 	if wall.Code != 200 || strings.Contains(wall.Body.String(), "<nav") || !strings.Contains(wall.Body.String(), "of 1 up") {
 		t.Fatal("wall rendering")
 	}
-	for _, want := range []string{"TLS not verified", "Pinned certificate expiry: <time title=\"2026-12-28 12:00 UTC\">2026-12-28 12:00 UTC</time>", "https://prod.example.com"} {
+	for _, want := range []string{"TLS not verified", `Pinned certificate expiry: <time datetime="2026-12-28T12:00:00Z" title="2026-12-28T12:00:00Z">2026-12-28 12:00 UTC</time>`, "https://prod.example.com"} {
 		if !strings.Contains(wall.Body.String(), want) {
 			t.Errorf("wall missing %q", want)
 		}
@@ -1257,7 +1257,7 @@ func TestDashboardTimestampsCarryZoneLabelAndUTCTitle(t *testing.T) {
 		for _, want := range []string{
 			`<time id="last-updated" datetime="2026-12-28T12:00:00Z" title="2026-12-28T12:00:00Z">2026-12-28 12:00:00 UTC</time>`,
 			`<time datetime="2026-12-28T11:59:45Z" title="2026-12-28T11:59:45Z">Last checked 15s ago (2026-12-28 11:59:45 UTC)</time>`,
-			`<time title="2026-12-28 12:00 UTC">2026-12-28 12:00 UTC</time>`,
+			`<time datetime="2026-12-28T12:00:00Z" title="2026-12-28T12:00:00Z">2026-12-28 12:00 UTC</time>`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET %s missing %q", route, want)
@@ -1656,7 +1656,7 @@ func TestSignalID(t *testing.T) {
 
 func TestConnectionFailureTone(t *testing.T) {
 	for _, class := range []string{"auth_http_401", "auth_http_403", "auth_error", "tls_error"} {
-		view, _ := buildInstanceView(state.InstanceSnapshot{Status: state.InstanceStatusUnreachable, LastErrorClass: class}, time.Now())
+		view, _ := buildInstanceView(state.InstanceSnapshot{Status: state.InstanceStatusUnreachable, LastErrorClass: class}, time.Now(), time.UTC)
 		if view.ToneClass != "tone-crit" {
 			t.Errorf("%s has tone %s", class, view.ToneClass)
 		}
