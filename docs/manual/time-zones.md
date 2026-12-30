@@ -130,7 +130,7 @@ the **Account & Security** page (`/account`):
   out. Saving the zone you already have (or clearing an inherited zone)
   changes nothing: no rewrite, no backup and no audit event, though
   authentication, origin, CSRF and zone validation still apply. Each user may
-  submit at most 10 changes per minute; beyond that Upyard answers `429` with
+  submit at most 10 requests per minute; beyond that Upyard answers `429` with
   `Retry-After`. If the auth store changes concurrently on disk while saving, Upyard
   aborts without overwriting the other change and asks you to reload and try
   again.
@@ -162,7 +162,7 @@ not yet in the per-user time-zone format:
 3. Otherwise — including a store whose bytes are exactly what a pre-release
    build wrote, or one with a `null` `timezone` — a private (`0600`) backup
    of the exact previous bytes is written next to the store as
-   `auth.json.bak-<timestamp>` and both the backup file and its directory are
+   `auth.json.bak-premigration-<timestamp>` and both the backup file and its directory are
    fsynced before replacing the store. If the backup fails, the store is left
    completely untouched and startup stops with an error.
 4. The store is rewritten atomically (temp file, fsync, unchanged-before-rename
