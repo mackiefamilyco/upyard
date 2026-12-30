@@ -780,19 +780,24 @@ func TestInitRollbackKeepsPreExistingDirectories(t *testing.T) {
 	}
 }
 
-// TestRemoveCreatedDirs: directory rollback is ordered globally deepest-first
-// even when the recorded slice lists parents before children, and a recorded
-// directory that still holds anything — here foreign content written after
-// the run created the directories — is never removed.
-func TestRemoveCreatedDirs(t *testing.T) {
+// TestRollbackDirsDeepestFirst: directory rollback is ordered globally
+// deepest-first even when the recorded slice lists parents before children,
+// and a recorded directory that still holds anything — here foreign content
+// written after the run created the directories — is never removed.
+func TestRollbackDirsDeepestFirst(t *testing.T) {
 	root := t.TempDir()
 	a := filepath.Join(root, "a")
 	b := filepath.Join(root, "a", "b")
 	c := filepath.Join(root, "a", "b", "c")
 	d := filepath.Join(root, "a", "d")
+	rb := &rollback{}
 	for _, dir := range []string{c, d} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		made, err := config.EnsurePrivateDirCreated(dir)
+		if err != nil {
 			t.Fatal(err)
+		}
+		for _, m := range made {
+			rb.dirs = append(rb.dirs, rollbackDir{path: m.Path, name: m.Name, parent: m.Parent, id: fileID{m.Dev, m.Ino}})
 		}
 	}
 	foreign := filepath.Join(b, "keep.txt")
@@ -800,9 +805,7 @@ func TestRemoveCreatedDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Parent-first input on purpose: per-call ordering would try "a" while
-	// "b" and "d" still exist and leave the whole subtree behind.
-	removeCreatedDirs([]string{a, b, c, d})
+	rb.run()
 
 	for _, dir := range []string{c, d} {
 		if _, err := os.Lstat(dir); !os.IsNotExist(err) {

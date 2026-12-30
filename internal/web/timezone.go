@@ -118,7 +118,7 @@ func (s *Server) handleAccountTimezone(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin time-zone request rejected.", sess)
 		return
 	}

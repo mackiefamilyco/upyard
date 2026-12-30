@@ -45,41 +45,6 @@ func LockVolume(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// EnsurePrivateDir verifies that dir is a real directory — never a symlink,
-// even via a trailing slash — owned by the current user (geteuid) with mode
-// 0700, and creates it with mode 0700 when absent. Unsafe existing
-// directories are refused with an error that names the fix; their ownership,
-// permissions, and contents are never modified.
-func EnsurePrivateDir(dir string) error {
-	clean := filepath.Clean(dir)
-	info, err := os.Lstat(clean)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		if err := os.MkdirAll(clean, 0o700); err != nil {
-			return fmt.Errorf("create data directory %q: %w", clean, err)
-		}
-		if info, err = os.Lstat(clean); err != nil {
-			return fmt.Errorf("stat data directory %q: %w", clean, err)
-		}
-	case err != nil:
-		return fmt.Errorf("stat data directory %q: %w", clean, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("data directory %q is a symlink: replace it with a real directory owned by you (move the target aside, then mkdir and chmod 0700 %q); Upyard never follows symlinks here", clean, clean)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("data directory %q is not a directory", clean)
-	}
-	uid := uint32(os.Geteuid())
-	if owner := info.Sys().(*syscall.Stat_t).Uid; owner != uid {
-		return fmt.Errorf("data directory %q is owned by uid %d, not you (uid %d): chown %d %q, choose a directory you own, or give the wizard its own dedicated directory instead, e.g. -config ./upyard-data/config.json", clean, owner, uid, uid, clean)
-	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
-		return fmt.Errorf("data directory %q has mode %04o: chmod 0700 %q so only you can read it, or give the wizard its own dedicated directory instead, e.g. -config ./upyard-data/config.json", clean, perm, clean)
-	}
-	return nil
-}
-
 // QuickStart initializes only an empty, exclusively locked volume. No hash
 // fallback is configured, so losing the store cannot restore the first login.
 func QuickStart(volume *os.File, readPassword func() (string, error)) (*Config, error) {

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -666,7 +667,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		isSecure := s.isSecureRequest(r)
-		if !auth.CheckSameOrigin(r) {
+		if !s.checkSameOrigin(r) {
 			s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin login request rejected.", nil)
 			return
 		}
@@ -843,7 +844,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		isSecure := s.isSecureRequest(r)
-		if !auth.CheckSameOrigin(r) {
+		if !s.checkSameOrigin(r) {
 			s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin password change request rejected.", nil)
 			return
 		}
@@ -970,7 +971,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isSecure := s.isSecureRequest(r)
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin logout request rejected.", nil)
 		return
 	}
@@ -1554,4 +1555,39 @@ func parsePageTemplate(files ...string) (*template.Template, error) {
 		return nil, fmt.Errorf("parse templates %v: %w", files, err)
 	}
 	return tmpl, nil
+}
+
+// expectedExternalScheme returns the scheme the browser used to reach this
+// request ("http" or "https"), or "" when it cannot be determined from
+// trusted information. Order: configured public_url; native TLS; an exact
+// "http"/"https" X-Forwarded-Proto from a direct peer that is a configured
+// trusted proxy (matched on RemoteAddr only). Forwarded headers from any
+// other peer are ignored.
+func (s *Server) expectedExternalScheme(r *http.Request) string {
+	if pu := s.authCfg.PublicURL; pu != "" {
+		if u, err := url.Parse(pu); err == nil {
+			if sc := strings.ToLower(u.Scheme); sc == "http" || sc == "https" {
+				return sc
+			}
+		}
+	}
+	if s.tlsEnabled || r.TLS != nil {
+		return "https"
+	}
+	for _, c := range []*auth.TrustedProxyChecker{s.clientProxy, s.trustedProxy} {
+		if c != nil && c.IsTrustedPeer(r.RemoteAddr) {
+			switch r.Header.Get("X-Forwarded-Proto") {
+			case "http", "https":
+				return r.Header.Get("X-Forwarded-Proto")
+			}
+			break
+		}
+	}
+	return ""
+}
+
+// checkSameOrigin applies auth.CheckSameOriginScheme with the request's
+// trusted expected scheme.
+func (s *Server) checkSameOrigin(r *http.Request) bool {
+	return auth.CheckSameOriginScheme(r, s.expectedExternalScheme(r))
 }

@@ -6,11 +6,11 @@
 - [x] `upyard init` refuses a separate `-data-dir` when the config directory already contains `auth.json`; the pre-release migration refuses existing destination files.
 - [x] Demo screenshots refreshed from the newer captures, with references updated and metadata removed.
 
-## Deferred to v0.1.1
+## v0.1.1 hardening (done)
 
-- [ ] Further harden `upyard init` directory checks.
-- [ ] Further harden `upyard init` rollback.
-- [ ] Review and further harden CSRF protection.
+- [x] Further harden `upyard init` directory checks (ancestor symlink rule, config and data directories).
+- [x] Further harden `upyard init` rollback (by device/inode identity, relative to parent handles).
+- [x] Review and further harden CSRF protection (Origin scheme checked against public_url, native TLS or trusted-proxy `X-Forwarded-Proto`).
 
 ## ARM64 release artifacts (v0.1.1)
 

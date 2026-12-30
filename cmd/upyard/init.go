@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/term"
 
@@ -80,40 +81,158 @@ func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return code
 }
 
-// publish creates path exclusively and atomically: it writes data to a private
-// temporary file in the same directory, fsyncs it, then hard-links it into
-// place. The link fails when path already exists, so an existing config, auth
-// store, store key, or API key file is never replaced.
-func publish(path string, data []byte) error {
-	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("refusing to overwrite existing file %s", path)
+// fileID identifies a file system object independently of its path.
+type fileID struct{ dev, ino uint64 }
+
+func idOf(info os.FileInfo) (fileID, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fileID{}, false
+	}
+	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
+}
+
+// publish creates name inside root exclusively and atomically: it writes data
+// to a private temporary file in the same directory, fsyncs it, then
+// hard-links it into place. The link fails when name already exists, so an
+// existing config, auth store, store key, or API key file is never replaced.
+// All operations are relative to root's open directory handle. The returned
+// identity comes from the temporary file's descriptor (fstat) before it is
+// linked, so it is the identity of exactly the file that was published.
+func publish(root *os.Root, name string, data []byte) (fileID, error) {
+	if _, err := root.Lstat(name); err == nil {
+		return fileID{}, fmt.Errorf("refusing to overwrite existing file %s", filepath.Join(root.Name(), name))
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fileID{}, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".setup-*")
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return fileID{}, err
+	}
+	tmp := ".setup-" + hex.EncodeToString(rnd[:])
+	f, err := root.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return fileID{}, err
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
+	defer root.Remove(tmp)
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return err
+		return fileID{}, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return err
+		return fileID{}, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return fileID{}, err
+	}
+	id, ok := idOf(info)
+	if !ok {
+		_ = f.Close()
+		return fileID{}, errors.New("cannot determine file identity")
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return fileID{}, err
 	}
-	if err := os.Link(f.Name(), path); err != nil {
+	if err := root.Link(tmp, name); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("refusing to overwrite existing file %s", path)
+			return fileID{}, fmt.Errorf("refusing to overwrite existing file %s", filepath.Join(root.Name(), name))
 		}
-		return err
+		return fileID{}, err
 	}
-	return nil
+	return id, nil
 }
+
+// rollbackFile and rollbackDir record exactly what this run created, with the
+// identity captured at creation and a handle on the containing directory.
+type rollbackFile struct {
+	path, name string
+	root       *os.Root
+	id         fileID
+}
+
+type rollbackDir struct {
+	path, name string
+	parent     *os.Root
+	id         fileID
+}
+
+// rollback removes only the files and directories this run created and only
+// while the same object (device, inode and type) is still at that location.
+// Removal is relative to the recorded parent handle, so replacing a parent
+// path with a symlink cannot redirect it. Anything replaced or recreated by
+// someone else is left alone with a short note; directories are removed only
+// when empty.
+type rollback struct {
+	files []rollbackFile
+	dirs  []rollbackDir
+	roots []*os.Root
+	out   io.Writer
+}
+
+func (r *rollback) note(format string, args ...any) {
+	if r.out != nil {
+		fmt.Fprintf(r.out, "Rollback: "+format+"\n", args...)
+	}
+}
+
+// openRoot opens dir and remembers the handle for closing at the end.
+func (r *rollback) openRoot(dir string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	r.roots = append(r.roots, root)
+	return root, nil
+}
+
+func (r *rollback) run() {
+	for _, f := range r.files {
+		info, err := f.root.Lstat(f.name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if id, ok := idOf(info); err != nil || !ok || id != f.id || !info.Mode().IsRegular() {
+			r.note("left %s in place: it is no longer the file this setup created", f.path)
+			continue
+		}
+		_ = f.root.Remove(f.name)
+	}
+	// Globally deepest-first, so a parent is never attempted while a
+	// directory it holds that we created still exists.
+	sort.SliceStable(r.dirs, func(i, j int) bool {
+		return pathDepth(r.dirs[i].path) > pathDepth(r.dirs[j].path)
+	})
+	for _, d := range r.dirs {
+		info, err := d.parent.Lstat(d.name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if id, ok := idOf(info); err != nil || !ok || id != d.id || !info.IsDir() {
+			r.note("left %s in place: it is no longer the directory this setup created", d.path)
+			continue
+		}
+		_ = d.parent.Remove(d.name)
+	}
+	r.close()
+}
+
+// close releases every directory handle; it never removes anything.
+func (r *rollback) close() {
+	for _, root := range r.roots {
+		_ = root.Close()
+	}
+	for _, d := range r.dirs {
+		_ = d.parent.Close()
+	}
+	r.roots, r.dirs, r.files = nil, nil, nil
+}
+
+// setupHook lets tests act between setup stages ("dirs-created",
+// "files-published"); a non-nil error aborts setup and triggers rollback.
+var setupHook func(stage string) error
 
 // setup runs the interactive first-run wizard and writes the config, auth
 // store, store key, and API key files. The config, store key and API key
@@ -130,17 +249,11 @@ func publish(path string, data []byte) error {
 // fails.
 func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	dir := filepath.Dir(path)
-	var created []string
-	var createdDirs []string
-	// Roll back everything this run created, files first, then directories
-	// globally deepest-first; os.Remove only deletes empty directories, so
-	// anything pre-existing or non-empty is left untouched.
-	defer func() {
-		for _, p := range created {
-			_ = os.Remove(p)
-		}
-		removeCreatedDirs(createdDirs)
-	}()
+	rb := &rollback{out: out}
+	// Roll back everything this run created, by identity: files first, then
+	// directories deepest-first, each only if it is still the exact object
+	// this run created (and, for directories, empty).
+	defer rb.run()
 
 	// A separate data directory must not silently bypass an existing auth
 	// store beside the config. Check before creating any directory.
@@ -161,11 +274,13 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	}
 
 	ensureDir := func(target string) error {
-		// Record before creating: MkdirAll can fail partway, and a created
-		// directory can then fail the mode check (for example under a
-		// restrictive umask). Rollback ignores paths that were never created.
-		createdDirs = append(createdDirs, missingDirs(target)...)
-		return config.EnsurePrivateDir(target)
+		// Only components whose Mkdir succeeded are recorded, even when a
+		// later check (for example the mode under a restrictive umask) fails.
+		made, err := config.EnsurePrivateDirCreated(target)
+		for _, m := range made {
+			rb.dirs = append(rb.dirs, rollbackDir{path: m.Path, name: m.Name, parent: m.Parent, id: fileID{dev: m.Dev, ino: m.Ino}})
+		}
+		return err
 	}
 	if err := ensureDir(dir); err != nil {
 		return err
@@ -406,62 +521,76 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	// publish the config itself so a crash or validation failure never leaves
 	// a config that points at missing files. On failure, the deferred cleanup
 	// rolls back only files and directories created by this invocation.
-	for p, body := range files {
-		if err := publish(p, body); err != nil {
+	// Open each target directory once and publish relative to that handle, so
+	// the recorded identities and the rollback removals refer to the same
+	// directory even if a path is swapped meanwhile. A directory this run
+	// created must still be the one it created.
+	roots := map[string]*os.Root{}
+	rootFor := func(d string) (*os.Root, error) {
+		if r, ok := roots[d]; ok {
+			return r, nil
+		}
+		r, err := rb.openRoot(d)
+		if err != nil {
+			return nil, err
+		}
+		info, err := r.Lstat(".")
+		if err != nil {
+			return nil, err
+		}
+		for _, cd := range rb.dirs {
+			if cd.path == d {
+				if id, ok := idOf(info); !ok || id != cd.id {
+					return nil, fmt.Errorf("directory %s was replaced while setting up; nothing was kept", d)
+				}
+			}
+		}
+		roots[d] = r
+		return r, nil
+	}
+	if setupHook != nil {
+		if err := setupHook("dirs-created"); err != nil {
 			return err
 		}
-		created = append(created, p)
+	}
+	publishFile := func(p string, body []byte) error {
+		r, err := rootFor(filepath.Dir(p))
+		if err != nil {
+			return err
+		}
+		id, err := publish(r, filepath.Base(p), body)
+		if err != nil {
+			return err
+		}
+		rb.files = append(rb.files, rollbackFile{path: p, name: filepath.Base(p), root: r, id: id})
+		return nil
+	}
+	for p, body := range files {
+		if err := publishFile(p, body); err != nil {
+			return err
+		}
+	}
+	if setupHook != nil {
+		if err := setupHook("files-published"); err != nil {
+			return err
+		}
 	}
 	if _, err := config.LoadBytes(data, dir, nil); err != nil {
 		return fmt.Errorf("generated configuration is invalid: %w", err)
 	}
-	if err := publish(path, append(data, '\n')); err != nil {
+	if err := publishFile(path, append(data, '\n')); err != nil {
 		return err
 	}
-	created = nil
-	createdDirs = nil
+	// Success: keep everything this run created.
+	rb.files = nil
+	rb.close()
 	return nil
-}
-
-// removeCreatedDirs removes the directories recorded as created by this run,
-// globally deepest-first across all ensureDir calls, so a parent is never
-// removed while a directory it still holds exists. os.Remove only deletes
-// empty directories, so a recorded directory holding anything else is left
-// in place; only directories the run created are ever handed in.
-func removeCreatedDirs(dirs []string) {
-	sort.Slice(dirs, func(i, j int) bool {
-		return pathDepth(dirs[i]) > pathDepth(dirs[j])
-	})
-	for _, d := range dirs {
-		_ = os.Remove(d)
-	}
 }
 
 // pathDepth counts the separators in a path; more separators mean deeper in
 // the tree.
 func pathDepth(dir string) int {
 	return strings.Count(dir, string(os.PathSeparator))
-}
-
-// missingDirs returns dir and its ancestors up to the first path that already
-// exists, deepest first. Lstat errors other than non-existence stop the walk;
-// EnsurePrivateDir reports them afterwards.
-func missingDirs(dir string) []string {
-	var missing []string
-	for {
-		if _, err := os.Lstat(dir); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		missing = append(missing, dir)
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return missing
 }
 
 // askInstance collects one instance's settings. It returns the instance config

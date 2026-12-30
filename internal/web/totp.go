@@ -214,7 +214,7 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		isSecure := s.isSecureRequest(r)
-		if !auth.CheckSameOrigin(r) {
+		if !s.checkSameOrigin(r) {
 			s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin two-factor verification request rejected.", nil)
 			return
 		}
@@ -468,7 +468,7 @@ func (s *Server) handleLogin2FACancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isSecure := s.isSecureRequest(r)
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin request rejected.", nil)
 		return
 	}
@@ -541,7 +541,7 @@ func (s *Server) handleTOTPEnrollStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin 2FA enrollment request rejected.", sess)
 		return
 	}
@@ -593,7 +593,7 @@ func (s *Server) handleTOTPEnrollCancel(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin request rejected.", sess)
 		return
 	}
@@ -623,7 +623,7 @@ func (s *Server) handleTOTPEnrollConfirm(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin 2FA confirmation request rejected.", sess)
 		return
 	}
@@ -732,7 +732,7 @@ func (s *Server) handleTOTPRecoveryRegenerate(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin request rejected.", sess)
 		return
 	}
@@ -822,7 +822,7 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin 2FA disable request rejected.", sess)
 		return
 	}

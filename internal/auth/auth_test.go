@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
@@ -574,5 +575,34 @@ func TestSessionPasswordChangeRequiredAndReauth(t *testing.T) {
 	}
 	if got.HasFreshReauth(now.Add(ReauthTTL + time.Second)) {
 		t.Fatal("expected HasFreshReauth=false after ReauthTTL")
+	}
+}
+
+func TestCheckSameOriginScheme(t *testing.T) {
+	mk := func(origin string) *http.Request {
+		r := httptest.NewRequest("POST", "http://upyard.example.com/login", nil)
+		r.Host = "upyard.example.com"
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		origin, scheme string
+		want           bool
+	}{
+		{"", "https", true},
+		{"", "", true},
+		{"https://upyard.example.com", "https", true},
+		{"http://upyard.example.com", "https", false},
+		{"https://upyard.example.com", "http", false},
+		{"http://upyard.example.com", "", true},
+		{"https://upyard.example.com", "", true},
+		{"null", "", false},
+		{"https://other.example.com", "https", false},
+	} {
+		if got := CheckSameOriginScheme(mk(tc.origin), tc.scheme); got != tc.want {
+			t.Errorf("origin %q scheme %q = %v, want %v", tc.origin, tc.scheme, got, tc.want)
+		}
 	}
 }

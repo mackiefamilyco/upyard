@@ -25,6 +25,8 @@ For all examples use a regular `config.json` owned by the service user with mode
 
 > **HSTS:** every example below leaves the `Strict-Transport-Security` header **commented out on purpose**. Enable it (uncomment) only after HTTPS works end-to-end for the domain and every subdomain you plan to serve — enabling too early can permanently lock browsers out of plain-HTTP variants.
 
+> **CSRF Origin scheme:** browsers send `Origin: https://upyard.example.com` even though the proxy talks plain HTTP to Upyard, and that keeps working. Upyard rejects an Origin whose scheme differs from the known external scheme: set `public_url` to the HTTPS address (recommended), or list the proxy's address in `auth.trusted_proxies` and have it send `X-Forwarded-Proto` (it is trusted only from those peers). With neither, the scheme is unknown and Upyard accepts an `http` or `https` Origin for the same host. See [authentication](authentication.md).
+
 ---
 
 ## 1. Caddy (Simplest — Automatic HTTPS, Recommended)

@@ -156,7 +156,7 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 	if !allowMethods(w, r, http.MethodPost) {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey request rejected.")
 		return
 	}
@@ -204,7 +204,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 	if !allowMethods(w, r, http.MethodPost) {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey request rejected.")
 		return
 	}
@@ -441,7 +441,7 @@ func (s *Server) handlePasskeyReauthBegin(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey re-authentication request rejected.")
 		return
 	}
@@ -500,7 +500,7 @@ func (s *Server) handlePasskeyReauthFinish(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey re-authentication request rejected.")
 		return
 	}
@@ -636,7 +636,7 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey registration request rejected.")
 		return
 	}
@@ -726,7 +726,7 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey registration request rejected.")
 		return
 	}
@@ -853,7 +853,7 @@ func (s *Server) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		writeJSONCodeError(w, r, http.StatusForbidden, "csrf_origin", "Cross-origin passkey removal request rejected.")
 		return
 	}

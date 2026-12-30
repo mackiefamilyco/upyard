@@ -221,7 +221,7 @@ func (s *Server) handleWhatsNewDismiss(w http.ResponseWriter, r *http.Request) {
 	if !allowMethods(w, r, http.MethodPost) {
 		return
 	}
-	if !auth.CheckSameOrigin(r) {
+	if !s.checkSameOrigin(r) {
 		s.renderErrorPage(w, r, http.StatusForbidden, "Forbidden", "Cross-origin request rejected.", nil)
 		return
 	}

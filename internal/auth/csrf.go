@@ -7,16 +7,28 @@ import (
 	"strings"
 )
 
-// CheckSameOrigin validates browser Fetch Metadata (Sec-Fetch-Site) and Origin
-// headers on state-changing POST requests (login/logout).
-//
-// When Origin is present, it must be an http:// or https:// origin whose host
-// matches r.Host. Accepting either scheme for the exact same host keeps plain
-// HTTP loopback deployments working when cookie_secure is true (e.g. Docker
-// Compose on 127.0.0.1:8080 or behind a TLS-terminating reverse proxy), while
-// still rejecting cross-site and cross-port origins alongside SameSite=Strict
-// cookies and CSRF tokens.
+// CheckSameOrigin is CheckSameOriginScheme with an unknown external scheme:
+// an Origin of either http or https is accepted when its host matches r.Host.
 func CheckSameOrigin(r *http.Request) bool {
+	return CheckSameOriginScheme(r, "")
+}
+
+// CheckSameOriginScheme validates browser Fetch Metadata (Sec-Fetch-Site) and
+// Origin headers on state-changing POST requests.
+//
+// expectedScheme is the scheme the browser used to reach Upyard ("http" or
+// "https"), as decided by the caller from trusted information only (public_url,
+// native TLS, or X-Forwarded-Proto from a trusted proxy). When it is empty the
+// scheme is unknown, for example behind a TLS-terminating proxy without
+// public_url, and either scheme is accepted for the same host.
+//
+// When Origin is present it must be an http(s) origin whose host matches
+// r.Host and, when expectedScheme is known, whose scheme equals it. A missing
+// Origin is accepted (non-browser clients and some browser requests omit it)
+// provided Sec-Fetch-Site, if sent, is same-origin or none; callers still
+// require the synchronizer token and SameSite=Strict cookies. "null" and
+// malformed origins are rejected.
+func CheckSameOriginScheme(r *http.Request, expectedScheme string) bool {
 	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" {
 		lower := strings.ToLower(sfs)
 		if lower != "same-origin" && lower != "none" {
@@ -40,6 +52,9 @@ func CheckSameOrigin(r *http.Request) bool {
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if scheme != "http" && scheme != "https" {
+			return false
+		}
+		if expectedScheme != "" && scheme != expectedScheme {
 			return false
 		}
 		if !strings.EqualFold(u.Host, r.Host) {
