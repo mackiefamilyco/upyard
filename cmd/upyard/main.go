@@ -12,7 +12,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -169,16 +168,20 @@ func withLogTimezone(w io.Writer, cfg *config.Config, logger *slog.Logger) *slog
 // rewrite, no backup); an unmigrated store is backed up (0600) first and
 // rewritten atomically, and a backup failure leaves the store untouched.
 //
-// A read-only store or data directory is not fatal: the previous schema stays
-// fully readable, so startup continues with a warning and every user inherits
-// the instance display zone until the store is migrated (fix the permissions
-// and restart, or run an admin command once the directory is writable). Any
-// other migration error (invalid or insecure store) stops startup with the
-// store untouched. Returns false when startup must stop.
+// A read-only store or data directory is not fatal: the store could be read
+// and the previous schema stays fully readable, so startup continues with a
+// warning and every user inherits the instance display zone until the store
+// is migrated (fix the permissions and restart, or run an admin command once
+// the directory is writable). Such failures are reported wrapped in
+// authstore.ErrReadOnlyStore — portable across read-only mounts (EROFS) and
+// write-permission denials (EACCES/EPERM). Errors while merely *reading* the
+// store (permissions, symlink, corruption) stay fatal: they are genuine
+// access problems and are never hidden as read-only. Returns false when
+// startup must stop.
 func migrateStoreFile(logger *slog.Logger, storeFile string) bool {
 	backupPath, migrated, err := authstore.Migrate(storeFile, time.Now())
 	if err != nil {
-		if errors.Is(err, fs.ErrPermission) {
+		if errors.Is(err, authstore.ErrReadOnlyStore) {
 			logger.Warn("auth store is read-only; continuing without migration",
 				slog.String("store_file", storeFile),
 				slog.String("error", err.Error()),

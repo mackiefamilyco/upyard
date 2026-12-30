@@ -74,8 +74,9 @@ then, everyone sees the instance zone.
 ## Auth store migration
 
 The per-user field is an **additive, forward-compatible** change: the store
-version stays `1`, older binaries keep reading (and preserving) stores written
-by this release, and this release reads v0.1.0 stores unchanged.
+version stays `1`, pre-release builds keep reading (and preserving) stores
+written by this release, and this release reads existing stores created by
+pre-release builds unchanged.
 
 Migration is **schema driven, not byte driven**. On startup (`upyard serve`,
 `upyard mcp`) Upyard migrates an existing store when — and only when — it is
@@ -88,8 +89,8 @@ not yet in the per-user time-zone format:
    happens — no write, no backup — even when the bytes are not the canonical
    encoding (for example unusual whitespace). The migration is idempotent, so
    restarts and repeated runs never change data or pile up backups.
-3. Otherwise — including a store whose bytes are exactly what a previous
-   release wrote, or one with a `null` `timezone` — a private (`0600`) backup
+3. Otherwise — including a store whose bytes are exactly what a pre-release
+   build wrote, or one with a `null` `timezone` — a private (`0600`) backup
    of the exact previous bytes is written next to the store as
    `auth.json.bak-<timestamp>`. If the backup fails, the store is left
    completely untouched and startup stops with an error.
@@ -114,10 +115,10 @@ writable (mode `0700`, store file `0600`, owned by the service user), restart
 Upyard — or run any admin command, which migrates before writing.
 
 **Rollback.** Stop Upyard, copy the backup path printed in the startup log
-over `auth.json` (keep mode `0600`), and start the previous release — the
-store is version `1`, so v0.1.0 reads it directly (it preserves the new field
-as an unknown field). Restoring the whole data directory from a pre-upgrade
-backup works too; see [backup & restore](backup-restore.md).
+over `auth.json` (keep mode `0600`), and start the pre-release build you
+upgraded from — the store is version `1`, so it reads the file directly
+(preserving the new field as an unknown field). Restoring the whole data
+directory from a pre-upgrade backup works too; see [backup & restore](backup-restore.md).
 
 ## Container clock
 

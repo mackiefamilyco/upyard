@@ -520,11 +520,12 @@ func TestMigrateCanonicalStoreFromCurrentReleaseIsNoop(t *testing.T) {
 	}
 }
 
-// v010Bytes renders doc exactly as the v0.1.0 release wrote it: the canonical
-// encoding minus the explicit per-user "timezone" marker (which that release
-// did not know). Removing the marker can leave a dangling comma where it used
-// to be the last user field; the v0.1.0 encoder never wrote one there.
-func v010Bytes(t *testing.T, doc *Document) []byte {
+// preReleaseBytes renders doc exactly as a pre-release build wrote it: the
+// canonical encoding minus the explicit per-user "timezone" marker (which
+// those builds did not know). Removing the marker can leave a dangling comma
+// where it used to be the last user field; the pre-release encoder never
+// wrote one there.
+func preReleaseBytes(t *testing.T, doc *Document) []byte {
 	t.Helper()
 	encoded, err := Encode(doc)
 	if err != nil {
@@ -552,8 +553,8 @@ func v010Bytes(t *testing.T, doc *Document) []byte {
 	return bytes.Join(kept, []byte("\n"))
 }
 
-func TestMigrateStoreWrittenExactlyAsPreviousRelease(t *testing.T) {
-	// A store whose bytes are exactly what the previous release wrote — the
+func TestMigrateStoreWrittenExactlyAsPreReleaseBuild(t *testing.T) {
+	// A store whose bytes are exactly what a pre-release build wrote — the
 	// canonical encoding of its time — previously skipped migration entirely
 	// because only byte differences triggered it. It must now be migrated so
 	// every user gains the explicit per-user time-zone marker.
@@ -568,7 +569,7 @@ func TestMigrateStoreWrittenExactlyAsPreviousRelease(t *testing.T) {
 	})
 	doc.Extra = map[string]json.RawMessage{"metadata": json.RawMessage(`{"created_by":"upyard-0.1.0"}`)}
 
-	legacy := v010Bytes(t, doc)
+	legacy := preReleaseBytes(t, doc)
 	if bytes.Contains(legacy, []byte("timezone")) {
 		t.Fatalf("fixture unexpectedly contains a timezone marker:\n%s", legacy)
 	}
@@ -587,7 +588,7 @@ func TestMigrateStoreWrittenExactlyAsPreviousRelease(t *testing.T) {
 		t.Fatalf("Migrate: %v", err)
 	}
 	if !migrated {
-		t.Fatal("Migrate reported no change for an exact previous-release store")
+		t.Fatal("Migrate reported no change for an exact pre-release store")
 	}
 	backupBytes, err := os.ReadFile(backupPath)
 	if err != nil {
@@ -762,7 +763,7 @@ func TestUpdateMigratesUnmigratedStoreWithSingleBackup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSeedDocument: %v", err)
 	}
-	legacy := v010Bytes(t, doc)
+	legacy := preReleaseBytes(t, doc)
 	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
 		t.Fatalf("write legacy store: %v", err)
 	}

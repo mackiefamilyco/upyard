@@ -12,12 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mackiefamilyco/upyard/internal/auth"
@@ -42,8 +44,40 @@ var (
 	// ErrUserNotFound is returned when a requested username does not exist.
 	ErrUserNotFound = errors.New("user not found")
 
+	// ErrReadOnlyStore is returned (wrapped) when the auth store was read
+	// successfully but its backup or rewrite failed because the store or its
+	// data directory is read-only (EROFS) or denies writes (EACCES/EPERM).
+	// Callers detect it with errors.Is and may keep serving the previous
+	// schema; every other migration or write error is a genuine access or data
+	// problem and must stay fatal so real access problems are never hidden.
+	ErrReadOnlyStore = errors.New("auth store is read-only or denies writes")
+
+	// ErrStoreChanged is returned when the store file changed on disk after it
+	// was read but before it could be replaced. The pending write is aborted
+	// (the on-disk store is left as the other writer left it) so an unrelated
+	// writer's change is never overwritten; reload and retry.
+	ErrStoreChanged = errors.New("auth store changed on disk since it was read")
+
 	usernameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 )
+
+// isReadOnlyError reports whether err is a write/backup failure caused by a
+// read-only filesystem (EROFS) or a write-permission denial (EACCES/EPERM).
+// Read *permission* errors on the store itself never reach this: reads fail
+// before any backup is attempted and stay fatal.
+func isReadOnlyError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
+// markReadOnly wraps err with ErrReadOnlyStore when it is a read-only
+// write/backup failure; every other error (full disk, symlink refusal, I/O)
+// passes through unchanged.
+func markReadOnly(err error) error {
+	if err != nil && isReadOnlyError(err) {
+		return fmt.Errorf("%w: %v", ErrReadOnlyStore, err)
+	}
+	return err
+}
 
 // ValidateUsername validates that username is non-empty and matches the
 // allowed character set (ASCII letters, digits, '.', '_', '-', 1-64 chars).
@@ -649,12 +683,35 @@ func readStoreFile(path string) ([]byte, os.FileInfo, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil, errors.New("auth store file path is empty")
 	}
-	f, err := os.Open(path)
+	f, err := openStoreFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open auth store %q: %w", path, err)
+		return nil, nil, err
 	}
 	defer func() { _ = f.Close() }()
+	return readStoreFromFile(f, path)
+}
 
+// openStoreFile opens path read-only without following symlinks (O_NOFOLLOW)
+// and without blocking on a FIFO (O_NONBLOCK). It is the single entrypoint for
+// touching an existing auth store: reads, backups and writes all refuse a
+// symlinked store instead of disagreeing about which file they target (a plain
+// rename would replace the link itself and leave the pointed-to file stale,
+// while reads and stats silently followed it).
+func openStoreFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("auth store %q is a symlink: replace it with a regular file (mode 0600); symlinks are refused so reads, backups and writes always target the same file", path)
+		}
+		return nil, fmt.Errorf("open auth store %q: %w", path, err)
+	}
+	return f, nil
+}
+
+// readStoreFromFile requires f to be a regular file with mode & 0077 == 0 and
+// reads it with the store size cap, returning the exact bytes and the file
+// info at read time.
+func readStoreFromFile(f *os.File, path string) ([]byte, os.FileInfo, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, nil, fmt.Errorf("stat auth store %q: %w", path, err)
@@ -668,7 +725,6 @@ func readStoreFile(path string) ([]byte, os.FileInfo, error) {
 			path, perm,
 		)
 	}
-
 	raw, err := io.ReadAll(io.LimitReader(f, maxStoreFileBytes+1))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read auth store %q: %w", path, err)
@@ -677,6 +733,41 @@ func readStoreFile(path string) ([]byte, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("auth store %q exceeds maximum size of %d bytes", path, maxStoreFileBytes)
 	}
 	return raw, info, nil
+}
+
+// readBackupSource reads an existing target file for backup with the same size
+// cap as the store read. Unlike readStoreFromFile it applies no ownership or
+// permission policy: backups also cover files such as password_hash_file that
+// carry their own validation elsewhere.
+func readBackupSource(f *os.File, path string) ([]byte, os.FileInfo, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat %q for backup: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("backup source %q must be a regular file", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxStoreFileBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %q for backup: %w", path, err)
+	}
+	if len(raw) > maxStoreFileBytes {
+		return nil, nil, fmt.Errorf("backup source %q exceeds maximum size of %d bytes", path, maxStoreFileBytes)
+	}
+	return raw, info, nil
+}
+
+// lockStoreFile takes an exclusive advisory lock (flock) on the open store
+// file and returns it held; the caller MUST run the returned unlock function.
+// The lock serializes migrations and writes across Upyard processes (serve,
+// mcp, admin CLI) sharing one store, so one process cannot rewrite the file
+// between another's read and rename. Writers that bypass the lock are still
+// caught by the unchanged-since-read check immediately before rename.
+func lockStoreFile(f *os.File) (unlock func(), err error) {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("lock auth store %q: %w", f.Name(), err)
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }, nil
 }
 
 // SaveFile atomically writes doc to path with mode 0600. If path already
@@ -690,9 +781,12 @@ func SaveFile(path string, doc *Document, now time.Time) (backupPath string, err
 	return WriteFileAtomicWithBackup(path, data, now)
 }
 
-// WriteFileAtomicWithBackup backs up path to <path>.bak-<timestamp> (mode 0600)
-// if path already exists, then writes data to a temporary file in the same
-// directory (mode 0600), fsyncs it, and atomically renames it over path.
+// WriteFileAtomicWithBackup backs up path — from the exact bytes read at
+// backup time, never a re-read that could observe a swapped file — to
+// <path>.bak-<timestamp> (mode 0600) if path already exists, then writes data
+// to a temporary file in the same directory (mode 0600), fsyncs it, verifies
+// the target is still the file that was backed up, fsyncs the directory and
+// atomically renames it over path.
 func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupPath string, err error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("target file path is empty")
@@ -701,30 +795,53 @@ func WriteFileAtomicWithBackup(path string, data []byte, now time.Time) (backupP
 		now = time.Now()
 	}
 
-	if info, statErr := os.Stat(path); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("target path %q is not a regular file", path)
-		}
-		backupPath, err = createBackupFile(path, now)
-		if err != nil {
-			return "", err
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return "", fmt.Errorf("stat %q: %w", path, statErr)
+	backupPath, srcInfo, err := backupExistingFile(path, now)
+	if err != nil {
+		return "", err
 	}
 
-	if err := writeAtomic0600(path, data); err != nil {
+	if err := writeAtomic0600(path, data, srcInfo); err != nil {
 		return backupPath, err
 	}
 	return backupPath, nil
 }
 
-func createBackupFile(srcPath string, now time.Time) (string, error) {
-	srcBytes, err := os.ReadFile(srcPath)
+// backupExistingFile locks the existing target, reads its exact current bytes
+// (with the store size cap) and writes the 0600 backup. It returns the info of
+// the file that was backed up so the caller can verify the target is unchanged
+// before replacing it. A missing target is not an error and yields no backup
+// and no info; a symlinked target is refused.
+func backupExistingFile(path string, now time.Time) (backupPath string, srcInfo os.FileInfo, err error) {
+	f, err := openStoreFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read existing file %q for backup: %w", srcPath, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, nil
+		}
+		return "", nil, err
 	}
+	defer func() { _ = f.Close() }()
 
+	unlock, err := lockStoreFile(f)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+
+	srcBytes, srcInfo, err := readBackupSource(f, path)
+	if err != nil {
+		return "", nil, err
+	}
+	backupPath, err = createBackupFile(path, srcBytes, now)
+	if err != nil {
+		return "", nil, err
+	}
+	return backupPath, srcInfo, nil
+}
+
+// createBackupFile writes srcBytes — the exact bytes the caller already read
+// and validated — to <srcPath>.bak-<timestamp> (mode 0600), fsyncing the
+// backup before close so the copy is durable.
+func createBackupFile(srcPath string, srcBytes []byte, now time.Time) (string, error) {
 	ts := now.UTC().Format("20060102T150405Z")
 	base := srcPath + ".bak-" + ts
 
@@ -787,9 +904,9 @@ func createBackupFile(srcPath string, now time.Time) (string, error) {
 //     when its bytes are not the canonical encoding (for example unusual
 //     whitespace). Repeated migrations are no-ops.
 //   - Every other existing store — including one written canonically by a
-//     release that predates the per-user field, or one that merely differs in
-//     whitespace — is migrated exactly once: a private (0600) backup of the
-//     exact on-disk bytes is written next to it first, then the store is
+//     pre-release build that predates the per-user field, or one that merely
+//     differs in whitespace — is migrated exactly once: a private (0600)
+//     backup of the exact on-disk bytes is written next to it first, then the store is
 //     rewritten atomically (temp file, fsync, rename, mode 0600) so each user
 //     gains the explicit marker. If the backup fails, the store is left
 //     untouched and the error is returned.
@@ -797,48 +914,83 @@ func createBackupFile(srcPath string, now time.Time) (string, error) {
 //     without a store), reporting migrated == false and no error.
 //   - Invalid or insecure-permission stores are refused without modification.
 //
-// Rollback: stop Upyard and copy the returned backupPath over path (preserving
-// mode 0600), or restore the whole data directory from a pre-upgrade backup.
+// The migration runs under an exclusive advisory lock (flock) on the store, so
+// concurrent Upyard processes cannot interleave; the target is also verified
+// unchanged since it was read immediately before the rename, and a writer that
+// bypasses the lock is caught there instead of being overwritten. Read,
+// backup and rewrite all refuse symlinks, so a symlinked store can never be
+// read through on one side and replaced on the other.
+//
+// A read-only store or data directory (EROFS, or write permission denied on
+// backup/rename) fails with an error wrapping ErrReadOnlyStore while leaving
+// the store byte-for-byte untouched; permission errors while merely *reading*
+// the store stay fatal and are never reported as read-only. Rollback: stop
+// Upyard and copy the returned backupPath over path (preserving mode 0600),
+// or restore the whole data directory from a pre-upgrade backup.
 func Migrate(path string, now time.Time) (backupPath string, migrated bool, err error) {
+	backupPath, migrated, _, err = migrate(path, now)
+	return backupPath, migrated, err
+}
+
+// migrate is Migrate with the info of the store file it observed, for
+// in-package callers that continue operating on that exact on-disk state.
+func migrate(path string, now time.Time) (backupPath string, migrated bool, info os.FileInfo, err error) {
 	if strings.TrimSpace(path) == "" {
-		return "", false, errors.New("auth store file path is empty")
+		return "", false, nil, errors.New("auth store file path is empty")
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	raw, _, err := readStoreFile(path)
+	f, err := openStoreFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", false, nil
+			return "", false, nil, nil
 		}
-		return "", false, err
+		return "", false, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	unlock, err := lockStoreFile(f)
+	if err != nil {
+		return "", false, nil, err
+	}
+	defer unlock()
+
+	raw, info, err := readStoreFromFile(f, path)
+	if err != nil {
+		return "", false, nil, err
 	}
 	doc, err := Parse(raw)
 	if err != nil {
-		return "", false, fmt.Errorf("auth store %q: %w", path, err)
+		return "", false, nil, fmt.Errorf("auth store %q: %w", path, err)
 	}
 	explicit, err := hasExplicitPerUserTimezones(raw)
 	if err != nil {
-		return "", false, fmt.Errorf("auth store %q: %w", path, err)
+		return "", false, nil, fmt.Errorf("auth store %q: %w", path, err)
 	}
 	if explicit {
-		return "", false, nil
+		return "", false, info, nil
 	}
 	encoded, err := Encode(doc)
 	if err != nil {
-		return "", false, err
+		return "", false, info, err
 	}
 
-	// The store needs normalizing: back up the exact on-disk bytes first. If
-	// the backup fails, the store must not be modified.
-	backupPath, err = createBackupFile(path, now)
+	// The store needs normalizing: back up the exact bytes that were read and
+	// validated — never a re-read — so the backup always matches the parsed
+	// document. If the backup fails, the store must not be modified.
+	backupPath, err = createBackupFile(path, raw, now)
 	if err != nil {
-		return "", false, err
+		return "", false, info, markReadOnly(err)
 	}
-	if err := writeAtomic0600(path, encoded); err != nil {
-		return backupPath, false, err
+	if err := writeAtomic0600(path, encoded, info); err != nil {
+		return backupPath, false, info, markReadOnly(err)
 	}
-	return backupPath, true, nil
+	after, err := os.Stat(path)
+	if err != nil {
+		return backupPath, true, info, fmt.Errorf("stat migrated auth store %q: %w", path, err)
+	}
+	return backupPath, true, after, nil
 }
 
 // hasExplicitPerUserTimezones reports whether every user object in the raw
@@ -877,10 +1029,18 @@ func SaveFileAfterMigration(path string, doc *Document) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic0600(path, data)
+	return writeAtomic0600(path, data, nil)
 }
 
-func writeAtomic0600(targetPath string, data []byte) error {
+// writeAtomic0600 writes data to a temporary file in the target directory
+// (mode 0600), fsyncs it, and atomically renames it over targetPath. When
+// prevInfo is non-nil, the target is verified — same file, mtime and size —
+// immediately before the rename: if another writer modified or replaced the
+// store after the caller read it, the rename is aborted with ErrStoreChanged
+// so that writer's change is never overwritten. The directory is fsynced
+// after the rename where the filesystem supports it, so the new name survives
+// a power loss.
+func writeAtomic0600(targetPath string, data []byte, prevInfo os.FileInfo) error {
 	dir := filepath.Dir(targetPath)
 	// Create the parent directory (mode 0700) if it does not yet exist so a
 	// freshly mounted empty data volume works without manual subdirectories.
@@ -915,11 +1075,48 @@ func writeAtomic0600(targetPath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
+	if err := verifyUnchanged(targetPath, prevInfo); err != nil {
+		return err
+	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return fmt.Errorf("rename temp file to %q: %w", targetPath, err)
 	}
 	cleanup = false
+	fsyncDir(dir)
 	return nil
+}
+
+// verifyUnchanged returns an error wrapping ErrStoreChanged when targetPath no
+// longer matches prevInfo — same underlying file, mtime and size — because
+// another writer replaced or modified it after the caller read it. A nil
+// prevInfo skips the check (callers without a prior read, e.g. first creation
+// of the file).
+func verifyUnchanged(targetPath string, prevInfo os.FileInfo) error {
+	if prevInfo == nil {
+		return nil
+	}
+	cur, err := os.Lstat(targetPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // nothing to overwrite
+		}
+		return fmt.Errorf("stat %q before replace: %w", targetPath, err)
+	}
+	if !os.SameFile(prevInfo, cur) || !prevInfo.ModTime().Equal(cur.ModTime()) || prevInfo.Size() != cur.Size() {
+		return fmt.Errorf("%w: refusing to overwrite %q modified by another writer", ErrStoreChanged, targetPath)
+	}
+	return nil
+}
+
+// fsyncDir best-effort fsyncs dir so a rename into it is durable. Some
+// filesystems reject directory fsync; that is not an error here.
+func fsyncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }
 
 // Reloader caches the active auth store Document and reloads it automatically
@@ -1070,10 +1267,20 @@ func (r *Reloader) currentLocked() (doc *Document, reloaded bool, err error) {
 	return r.doc, false, nil
 }
 
-// Update reloads any external on-disk changes, clones the active Document,
-// applies fn, atomically writes the updated store_file (creating a 0600 backup
-// before rewriting if store_file already exists), and syncs the cached file
-// metadata so Upyard's own write is not mistaken for an external reload.
+// Update applies fn to the store's exact current document and atomically
+// writes it back (a single 0600 backup of the exact bytes that were read,
+// taken before any rewrite).
+//
+// The whole read-modify-write cycle runs under an exclusive advisory lock
+// (flock) on the store, so concurrent Upyard processes (serve, mcp, admin
+// CLI) cannot interleave; writers that bypass the lock are still caught by
+// the unchanged-since-read check immediately before rename, which aborts with
+// ErrStoreChanged instead of overwriting their change. externalReload is true
+// whenever the credentials were refreshed from disk (callers clear sessions).
+// A store not yet migrated to the per-user time-zone format is migrated in
+// the same locked cycle with the usual single backup of the exact
+// pre-operation bytes, so an unmigrated store is never modified without its
+// pre-migration backup.
 func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPath string, externalReload bool, err error) {
 	if r.storeFile == "" {
 		return "", false, ErrStoreFileNotConfigured
@@ -1085,68 +1292,109 @@ func (r *Reloader) Update(now time.Time, fn func(doc *Document) error) (backupPa
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	cur, reloaded, err := r.currentLocked()
-	if err != nil {
-		return "", false, err
+	externalReload = r.lastSource != "store"
+
+	var (
+		base    *Document
+		raw     []byte
+		info    os.FileInfo
+		unlock  func()
+		closeFn func()
+	)
+	f, ferr := openStoreFile(r.storeFile)
+	switch {
+	case ferr == nil:
+		unlock, ferr = lockStoreFile(f)
+		if ferr != nil {
+			_ = f.Close()
+			return "", false, ferr
+		}
+		closeFn = func() { unlock(); _ = f.Close() }
+		raw, info, err = readStoreFromFile(f, r.storeFile)
+		if err != nil {
+			closeFn()
+			return "", externalReload, err
+		}
+		externalReload = externalReload || fileChanged(r.lastInfo, info)
+		base, err = Parse(raw)
+		if err != nil {
+			closeFn()
+			return "", externalReload, fmt.Errorf("auth store %q: %w", r.storeFile, err)
+		}
+	case errors.Is(ferr, os.ErrNotExist):
+		if r.lastSource == "store" {
+			return "", externalReload, fmt.Errorf("auth store %q is no longer accessible", r.storeFile)
+		}
+		// No store on disk yet (e.g. password_hash_file mode gaining a store):
+		// clone the cached document so a failed mutation never corrupts it.
+		base, err = cloneDocument(r.doc)
+		if err != nil {
+			return "", externalReload, err
+		}
+		externalReload = false
+	default:
+		return "", externalReload, ferr
+	}
+	if closeFn != nil {
+		defer closeFn()
 	}
 
-	// Clone via Encode+Parse so failed mutations never corrupt r.doc.
-	raw, err := Encode(cur)
-	if err != nil {
-		return "", reloaded, err
-	}
-	cloned, err := Parse(raw)
-	if err != nil {
-		return "", reloaded, err
-	}
-
-	if err := fn(cloned); err != nil {
-		return "", reloaded, err
+	if err := fn(base); err != nil {
+		return "", externalReload, err
 	}
 
 	// Automatically migrate any legacy plaintext TOTP secrets to AES-256-GCM on
 	// write if a store key is configured; refuse to write plaintext TOTP secrets
 	// without a store key.
 	if len(r.storeKey) > 0 {
-		if _, merr := cloned.MigratePlaintextTOTPSecrets(r.storeKey); merr != nil {
-			return "", reloaded, merr
+		if _, merr := base.MigratePlaintextTOTPSecrets(r.storeKey); merr != nil {
+			return "", externalReload, merr
 		}
 	} else {
-		_, hasPlain, herr := cloned.HasAnyTOTP()
+		_, hasPlain, herr := base.HasAnyTOTP()
 		if herr != nil {
-			return "", reloaded, herr
+			return "", externalReload, herr
 		}
 		if hasPlain {
-			return "", reloaded, ErrTOTPPlaintextUnsupported
+			return "", externalReload, ErrTOTPPlaintextUnsupported
 		}
 	}
 
-	// Never modify a store that has not been migrated to the per-user
-	// time-zone format without first preserving its exact pre-migration bytes:
-	// run the same migration as startup, then skip the second backup (the
-	// migration backup already holds the pre-operation bytes).
-	migBackup, migrated, merr := Migrate(r.storeFile, now)
-	if merr != nil {
-		return "", reloaded, merr
-	}
-	if migrated {
-		backupPath = migBackup
-		err = SaveFileAfterMigration(r.storeFile, cloned)
-	} else {
-		backupPath, err = SaveFile(r.storeFile, cloned, now)
-	}
+	encoded, err := Encode(base)
 	if err != nil {
-		return backupPath, reloaded, err
+		return "", externalReload, err
 	}
 
-	info, err := os.Stat(r.storeFile)
-	if err != nil {
-		return backupPath, reloaded, fmt.Errorf("stat updated auth store %q: %w", r.storeFile, err)
+	if raw != nil {
+		// One backup per update, holding the exact bytes the mutation was based
+		// on — for an unmigrated store those are the pre-migration bytes.
+		backupPath, err = createBackupFile(r.storeFile, raw, now)
+		if err != nil {
+			return "", externalReload, markReadOnly(err)
+		}
 	}
-	r.doc = cloned
+	if err := writeAtomic0600(r.storeFile, encoded, info); err != nil {
+		return backupPath, externalReload, markReadOnly(err)
+	}
+
+	after, err := os.Stat(r.storeFile)
+	if err != nil {
+		return backupPath, externalReload, fmt.Errorf("stat updated auth store %q: %w", r.storeFile, err)
+	}
+	r.doc = base
 	r.lastSource = "store"
-	r.lastInfo = info
-	return backupPath, reloaded, nil
+	r.lastInfo = after
+	return backupPath, externalReload, nil
+}
+
+// cloneDocument deep-copies doc via Encode+Parse so a failed mutation never
+// corrupts a cached document.
+func cloneDocument(doc *Document) (*Document, error) {
+	raw, err := Encode(doc)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(raw)
 }
 
 func fileChanged(prev, cur os.FileInfo) bool {
