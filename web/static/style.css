@@ -1115,7 +1115,8 @@ a:hover {
   flex-direction: column;
   gap: .75rem;
 }
-.wall .monitor-name { font-size: clamp(1.6rem, 3vw, 3rem); }
+.wall .monitor-card-head { align-items: stretch; }
+.wall .monitor-name { font-size: clamp(1.6rem, 3vw, 3rem); max-width: 100%; }
 .wall .monitor-dl, .wall .beats { font-size: 1.25rem; }
 .wall .monitor-card .badge {
   font-size: 1.25rem;
@@ -1134,7 +1135,7 @@ a:hover {
   display: inline-block;
   max-width: 100%;
   min-height: 24px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   color: inherit;
   text-decoration: underline;
   text-underline-offset: .15em;

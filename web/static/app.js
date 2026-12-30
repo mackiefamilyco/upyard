@@ -249,7 +249,7 @@
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.setAttribute("aria-label", "Open " + name + " in Uptime Kuma");
-    link.textContent = name + " ↗";
+    link.textContent = name + " ↗";
     return link;
   }
 

@@ -59,7 +59,7 @@
     {{if not .Wall}}<nav class="filter-bar" aria-label="Filter by instance">
       <a class="filter-pill" href="/{{if .DownOnly}}?status=down{{end}}"{{if eq .SelectedInstance ""}} aria-current="true"{{end}}>All instances</a>
       {{- range .AllInstanceNames}}
-      <span class="kuma-controls">{{if index $.InstanceLinks .}}<a class="kuma-link" href="{{index $.InstanceLinks .}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.}} in Uptime Kuma">{{.}} <span aria-hidden="true">↗</span></a>{{else}}{{.}}{{end}} <a class="filter-pill" aria-label="Filter by {{.}}" href="/?instance={{.}}{{if $.DownOnly}}&amp;status=down{{end}}"{{if eq $.SelectedInstance .}} aria-current="true"{{end}}>Filter</a></span>
+      <span class="kuma-controls">{{if index $.InstanceLinks .}}<a class="kuma-link" href="{{index $.InstanceLinks .}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.}} in Uptime Kuma">{{.}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.}}{{end}} <a class="filter-pill" aria-label="Filter by {{.}}" href="/?instance={{.}}{{if $.DownOnly}}&amp;status=down{{end}}"{{if eq $.SelectedInstance .}} aria-current="true"{{end}}>Filter</a></span>
       {{- end}}
     </nav>{{end}}
     <div class="instances-grid" id="instances-grid">
@@ -199,5 +199,5 @@
 <div class="beats"><span aria-hidden="true">{{range .History}}<i class="beat-{{.}}" title="{{.}}"></i>{{end}}</span>{{.HistoryLabel}}</div>
 {{end}}{{end}}
 
-{{define "instance-link"}}{{if .LinkURL}}<a class="kuma-link" href="{{.LinkURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Name}} in Uptime Kuma">{{.Name}} <span aria-hidden="true">↗</span></a>{{else}}{{.Name}}{{end}}{{end}}
-{{define "monitor-instance"}}{{if .InstanceURL}}<a class="kuma-link" href="{{.InstanceURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Instance}} in Uptime Kuma">{{.Instance}} <span aria-hidden="true">↗</span></a>{{else}}{{.Instance}}{{end}}{{end}}
+{{define "instance-link"}}{{if .LinkURL}}<a class="kuma-link" href="{{.LinkURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Name}} in Uptime Kuma">{{.Name}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.Name}}{{end}}{{end}}
+{{define "monitor-instance"}}{{if .InstanceURL}}<a class="kuma-link" href="{{.InstanceURL}}" target="_blank" rel="noopener noreferrer" aria-label="Open {{.Instance}} in Uptime Kuma">{{.Instance}}&nbsp;<span aria-hidden="true">↗</span></a>{{else}}{{.Instance}}{{end}}{{end}}
