@@ -24,4 +24,4 @@ Upyard offers **opt-in desktop notifications** in the dashboard: when a monitor 
 
 ## Related display options
 
-The same toolbar offers **Down only** (`?status=down`) and an instance filter (`?instance=<name>`); both keep instance health and totals visible. **Compact** display and collapsible per-instance monitor groups are also per-browser preferences remembered across refreshes and filters. Bookmarks such as `/?status=down&instance=Demo` restore a filtered view directly.
+The same toolbar offers **Down only** (`?status=down`) and an instance filter (`?instance=<name>`); both keep instance health and totals visible. **Compact** display and collapsible per-instance monitor groups are also per-browser preferences remembered across refreshes and filters. Each **Monitors** button shows a minus (−) when that instance’s monitors are expanded and a plus (+) when they are collapsed. The button supports keyboard activation with Enter or Space. Bookmarks such as `/?status=down&instance=Demo` restore a filtered view directly.

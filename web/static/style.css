@@ -183,7 +183,7 @@ a:hover {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.75rem 0;
+  padding: 0.75rem 1rem;
 }
 
 .brand-link {
@@ -1097,6 +1097,7 @@ a:hover {
   margin-bottom: 1rem;
 }
 #display-options button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+#display-options [data-group] { gap: 0.4rem; }
 #display-options [aria-expanded="true"]::before { content: "− "; }
 #display-options [aria-expanded="false"]::before { content: "+ "; }
 #compact[aria-pressed="true"]::before { content: "✓ "; }

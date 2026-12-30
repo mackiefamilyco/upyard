@@ -32,6 +32,8 @@
 
 - Times are stored and compared in UTC. All `upyard` structured logs and the append-only audit log use RFC 3339 UTC with a trailing `Z` (never a bare local time), and every dashboard and account timestamp — "Updated", pinned certificate expiry, TOTP enabled and passkey added/last-used — carries a `UTC` zone label with the exact UTC instant in the hover/title attribute; "Last checked" pairs its relative age with the absolute zone-labeled UTC time (for example `Last checked 15s ago (2026-12-28 11:59:45 UTC)`), also with the exact instant on hover. Structured log timestamps keep sub-second precision (RFC 3339 Nano UTC). The container defaults to UTC; the inline Compose examples show a commented `TZ=` line.
 
+- Added spacing between the expand/collapse symbols and the labels of instance group buttons. The header now keeps the same side padding as the rest of the page, including on phones.
+
 - Wall tiles keep status badges on one line below monitor names. The certificate warning strip now has equal spacing above and below.
 
 - Instance and monitor names open Uptime Kuma in a new tab. Set `link_url` to override the browser address and preserve a reverse proxy subpath.
