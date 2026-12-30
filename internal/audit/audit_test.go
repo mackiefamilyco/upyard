@@ -410,3 +410,67 @@ func TestCurrentActor(t *testing.T) {
 		t.Errorf("OSUID = %d, want %d", a.OSUID, os.Getuid())
 	}
 }
+
+func TestDiffConfigAlerts(t *testing.T) {
+	dest := AlertDestinationSnapshot{Label: "chat", Type: "discord", IncludeMonitorNames: true, URLFile: "/run/secrets/hook"}
+	on := func(d ...AlertDestinationSnapshot) ConfigSnapshot {
+		return ConfigSnapshot{Alerts: &AlertsSnapshot{Enabled: true, QueueSize: 100, MaxPerPeriod: 20, Period: "1h0m0s", Destinations: d}}
+	}
+	off := ConfigSnapshot{}
+
+	if d := DiffConfig(off, ConfigSnapshot{Alerts: &AlertsSnapshot{}}); len(d) != 0 {
+		t.Fatalf("absent vs disabled = %v, want empty", d)
+	}
+	if d := DiffConfig(off, off); len(d) != 0 {
+		t.Fatalf("off vs off = %v", d)
+	}
+	d := DiffConfig(off, on(dest))
+	if got, ok := d["alerts_enabled"].(map[string]bool); !ok || got["from"] || !got["to"] {
+		t.Fatalf("enable diff = %v", d)
+	}
+	if d := DiffConfig(on(dest), off); d["alerts_enabled"] == nil {
+		t.Fatalf("disable diff = %v", d)
+	}
+	changed := dest
+	changed.Label = "chat2"
+	d = DiffConfig(on(dest), on(changed))
+	if d["alert_destinations_added"] == nil || d["alert_destinations_removed"] == nil {
+		t.Fatalf("label change diff = %v", d)
+	}
+	changed = dest
+	changed.IncludeMonitorNames = false
+	if d = DiffConfig(on(dest), on(changed)); d["alert_destinations_changed"] == nil {
+		t.Fatalf("option diff = %v", d)
+	}
+	lim := on(dest)
+	lim.Alerts.MaxPerPeriod = 5
+	if d = DiffConfig(on(dest), lim); d["alerts_limits_changed"] != true {
+		t.Fatalf("limits diff = %v", d)
+	}
+	if d = DiffConfig(on(dest), on(dest)); len(d) != 0 {
+		t.Fatalf("same = %v", d)
+	}
+}
+
+func TestRecordConfigLoadLegacyLogWithAlertsDisabledNoSpuriousDiff(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "audit.log")
+	legacy := `{"timestamp":"2026-12-28T12:00:00Z","event":"config_loaded","outcome":"success","details":{"snapshot":{"listen_addr":"127.0.0.1:8080","auth_mode":"password","passkeys_enabled":false,"audit_retention_days":90,"update_check":false,"timezone":"UTC","log_timezone":"UTC","instances":[]}}}`
+	if err := os.WriteFile(logPath, []byte(legacy+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	l, err := New(Options{FilePath: logPath, Stderr: &buf, RetentionDays: 90, Now: func() time.Time { return time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	snap := ConfigSnapshot{ListenAddr: "127.0.0.1:8080", AuthMode: "password", AuditRetentionDays: 90, Timezone: "UTC", LogTimezone: "UTC", Instances: []InstanceSnapshot{}, Alerts: &AlertsSnapshot{}}
+	if err := l.RecordConfigLoad(snap); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(logPath)
+	if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) != 2 || strings.Contains(string(raw), "config_changed") {
+		t.Fatalf("spurious change:\n%s", raw)
+	}
+}

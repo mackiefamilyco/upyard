@@ -152,8 +152,16 @@ func buildAlertDestination(i int, rd rawAlertDestination, baseDir string) (alert
 		if p == "" {
 			return secret.Secret{}, fmt.Errorf("%s: %s is required for type %q", pfx, field, rd.Type)
 		}
-		s, err := loadAlertSecret(pfx+" "+field, resolveRelativePath(baseDir, p))
-		return s, err
+		resolved := resolveRelativePath(baseDir, p)
+		switch field {
+		case "url_file":
+			spec.URLFile = resolved
+		case "topic_file":
+			spec.TopicFile = resolved
+		case "token_file":
+			spec.TokenFile = resolved
+		}
+		return loadAlertSecret(pfx+" "+field, resolved)
 	}
 	var err error
 	switch rd.Type {

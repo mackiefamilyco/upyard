@@ -151,6 +151,33 @@ type InstanceSnapshot struct {
 	APIKeyDigest         string `json:"api_key_digest"`
 }
 
+// AlertDestinationSnapshot holds only non-secret facts about one alert
+// destination. Webhook URLs, topics, tokens and their contents (or digests)
+// are never recorded; the secret FILE PATHS are, like API key file paths.
+type AlertDestinationSnapshot struct {
+	Label               string `json:"label"`
+	Type                string `json:"type"`
+	IncludeMonitorNames bool   `json:"include_monitor_names"`
+	AllowPrivateNetwork bool   `json:"allow_private_network,omitempty"`
+	AllowHTTP           bool   `json:"allow_http,omitempty"`
+	CAFileSet           bool   `json:"ca_file_set,omitempty"`
+	ServerScheme        string `json:"server_scheme,omitempty"`
+	ServerHost          string `json:"server_host,omitempty"`
+	URLFile             string `json:"url_file,omitempty"`
+	TopicFile           string `json:"topic_file,omitempty"`
+	TokenFile           string `json:"token_file,omitempty"`
+}
+
+// AlertsSnapshot is nil in ConfigSnapshot when alerts are disabled or absent
+// (which is also how snapshots written before alerts existed read back).
+type AlertsSnapshot struct {
+	Enabled      bool                       `json:"enabled"`
+	QueueSize    int                        `json:"queue_size,omitempty"`
+	MaxPerPeriod int                        `json:"max_per_period,omitempty"`
+	Period       string                     `json:"period,omitempty"`
+	Destinations []AlertDestinationSnapshot `json:"destinations,omitempty"`
+}
+
 // ConfigSnapshot captures non-secret runtime configuration metadata for auditing
 // config load and reload differences without ever recording secret values.
 type ConfigSnapshot struct {
@@ -169,6 +196,7 @@ type ConfigSnapshot struct {
 	Timezone           string             `json:"timezone"`
 	LogTimezone        string             `json:"log_timezone"`
 	Instances          []InstanceSnapshot `json:"instances"`
+	Alerts             *AlertsSnapshot    `json:"alerts,omitempty"`
 }
 
 // DigestSecret computes a truncated, domain-separated, non-reversible SHA-256
@@ -196,6 +224,64 @@ func normalizeSnapshotTimezone(zone string) string {
 		return "UTC"
 	}
 	return zone
+}
+
+// normalizeAlerts treats a nil or disabled alerts snapshot (absent in audit
+// files written before alerts existed) as the single "off" state.
+func normalizeAlerts(a *AlertsSnapshot) AlertsSnapshot {
+	if a == nil || !a.Enabled {
+		return AlertsSnapshot{}
+	}
+	return *a
+}
+
+func diffAlerts(prevP, curP *AlertsSnapshot, diff map[string]any) {
+	prev, cur := normalizeAlerts(prevP), normalizeAlerts(curP)
+	if prev.Enabled != cur.Enabled {
+		diff["alerts_enabled"] = map[string]bool{"from": prev.Enabled, "to": cur.Enabled}
+	}
+	if !prev.Enabled && !cur.Enabled {
+		return
+	}
+	if prev.Enabled && cur.Enabled &&
+		(prev.QueueSize != cur.QueueSize || prev.MaxPerPeriod != cur.MaxPerPeriod || prev.Period != cur.Period) {
+		diff["alerts_limits_changed"] = true
+	}
+	pm := map[string]AlertDestinationSnapshot{}
+	for _, d := range prev.Destinations {
+		pm[d.Label] = d
+	}
+	cm := map[string]AlertDestinationSnapshot{}
+	for _, d := range cur.Destinations {
+		cm[d.Label] = d
+	}
+	var added, removed, changed []string
+	for l, c := range cm {
+		p, ok := pm[l]
+		switch {
+		case !ok:
+			added = append(added, l)
+		case p != c:
+			changed = append(changed, l)
+		}
+	}
+	for l := range pm {
+		if _, ok := cm[l]; !ok {
+			removed = append(removed, l)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	sort.Strings(changed)
+	if len(added) > 0 {
+		diff["alert_destinations_added"] = added
+	}
+	if len(removed) > 0 {
+		diff["alert_destinations_removed"] = removed
+	}
+	if len(changed) > 0 {
+		diff["alert_destinations_changed"] = changed
+	}
 }
 
 // DiffConfig compares two ConfigSnapshots and returns a secret-free summary of
@@ -236,6 +322,8 @@ func DiffConfig(prev, cur ConfigSnapshot) map[string]any {
 	if prevLogTZ, curLogTZ := normalizeSnapshotTimezone(prev.LogTimezone), normalizeSnapshotTimezone(cur.LogTimezone); prevLogTZ != curLogTZ {
 		diff["log_timezone"] = map[string]string{"from": prevLogTZ, "to": curLogTZ}
 	}
+
+	diffAlerts(prev.Alerts, cur.Alerts, diff)
 
 	prevInst := make(map[string]InstanceSnapshot, len(prev.Instances))
 	for _, inst := range prev.Instances {

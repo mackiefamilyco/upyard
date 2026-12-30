@@ -171,6 +171,31 @@ func (c *Config) AuditSnapshot() audit.ConfigSnapshot {
 		}
 		snap.Instances = append(snap.Instances, is)
 	}
+	if c.Alerts.Enabled {
+		as := &audit.AlertsSnapshot{
+			Enabled:      true,
+			QueueSize:    c.Alerts.QueueSize,
+			MaxPerPeriod: c.Alerts.MaxPerPeriod,
+			Period:       c.Alerts.Period.String(),
+		}
+		for _, d := range c.Alerts.Destinations {
+			files := d.SecretFiles()
+			as.Destinations = append(as.Destinations, audit.AlertDestinationSnapshot{
+				Label:               d.Label(),
+				Type:                d.Type(),
+				IncludeMonitorNames: d.IncludeMonitorNames(),
+				AllowPrivateNetwork: d.AllowPrivateNetwork(),
+				AllowHTTP:           d.AllowHTTP(),
+				CAFileSet:           d.CAFile() != "",
+				ServerScheme:        d.ServerScheme(),
+				ServerHost:          d.ServerHost(),
+				URLFile:             files.URL,
+				TopicFile:           files.Topic,
+				TokenFile:           files.Token,
+			})
+		}
+		snap.Alerts = as
+	}
 	return snap
 }
 

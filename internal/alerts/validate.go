@@ -143,4 +143,7 @@ type Spec struct {
 	AllowPrivateNetwork bool
 	AllowHTTP           bool
 	CAFile              string
+
+	// Source file paths (not secrets), kept only for non-secret auditing.
+	URLFile, TopicFile, TokenFile string
 }

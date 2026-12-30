@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/mackiefamilyco/upyard/internal/audit"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,5 +150,68 @@ func TestAlertsSecretFileChecks(t *testing.T) {
 		if err != nil || len(cfg.Alerts.Destinations) != 1 {
 			t.Errorf("%s: %v", f, err)
 		}
+	}
+}
+
+func TestAlertsAuditSnapshotNeverHoldsSecrets(t *testing.T) {
+	dir := alertDir(t)
+	cfg, err := load(t, dir, `{"enabled":true,"destinations":[
+	 {"label":"chat","type":"discord","url_file":"hook","include_monitor_names":false},
+	 {"label":"phone","type":"ntfy","server":"https://ntfy.example.org","topic_file":"topic","token_file":"token"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := cfg.AuditSnapshot()
+	if snap.Alerts == nil || !snap.Alerts.Enabled || len(snap.Alerts.Destinations) != 2 {
+		t.Fatalf("alerts snapshot = %+v", snap.Alerts)
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b) + fmt.Sprintf("%+v %#v", snap, snap)
+	for _, s := range []string{altTopic, altToken, altHookTok, "123456789012345678", "discord.com/api"} {
+		if strings.Contains(out, s) {
+			t.Fatalf("snapshot leaks %q: %s", s, b)
+		}
+	}
+	p := snap.Alerts.Destinations[1]
+	if p.ServerScheme != "https" || p.ServerHost != "ntfy.example.org" || p.TopicFile != filepath.Join(dir, "topic") || p.TokenFile != filepath.Join(dir, "token") {
+		t.Fatalf("ntfy snapshot = %+v", p)
+	}
+	if snap.Alerts.Destinations[0].URLFile != filepath.Join(dir, "hook") || snap.Alerts.Destinations[0].IncludeMonitorNames {
+		t.Fatalf("discord snapshot = %+v", snap.Alerts.Destinations[0])
+	}
+}
+
+func TestAlertsAuditDiff(t *testing.T) {
+	dir := alertDir(t)
+	disabled, err := load(t, dir, `{"enabled":false}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.AuditSnapshot().Alerts != nil {
+		t.Fatal("disabled alerts must not appear in snapshot")
+	}
+	a, err := load(t, dir, `{"enabled":true,"destinations":[{"label":"chat","type":"discord","url_file":"hook"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := audit.DiffConfig(disabled.AuditSnapshot(), a.AuditSnapshot()); d["alerts_enabled"] == nil {
+		t.Fatalf("enable diff = %v", d)
+	}
+	b, err := load(t, dir, `{"enabled":true,"destinations":[{"label":"chat","type":"discord","url_file":"hook","include_monitor_names":false}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := audit.DiffConfig(a.AuditSnapshot(), b.AuditSnapshot()); d["alert_destinations_changed"] == nil {
+		t.Fatalf("option diff = %v", d)
+	}
+	c, err := load(t, dir, `{"enabled":true,"destinations":[{"label":"renamed","type":"discord","url_file":"hook"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := audit.DiffConfig(a.AuditSnapshot(), c.AuditSnapshot()); d["alert_destinations_added"] == nil {
+		t.Fatalf("label diff = %v", d)
 	}
 }

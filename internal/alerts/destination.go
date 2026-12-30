@@ -25,6 +25,7 @@ type Destination struct {
 	private  bool
 	http     bool
 	caFile   string
+	files    SecretFiles
 	ca       *x509.CertPool
 }
 
@@ -48,6 +49,33 @@ func (d Destination) HasToken() bool { return !d.token.IsZero() }
 
 // CAFile returns the configured CA bundle path ("" if none).
 func (d Destination) CAFile() string { return d.caFile }
+
+// SecretFiles holds the paths of a destination's secret files. Paths are not
+// secrets; their contents never leave the Destination.
+type SecretFiles struct{ URL, Topic, Token string }
+
+// SecretFiles returns the configured secret file paths (for auditing).
+func (d Destination) SecretFiles() SecretFiles { return d.files }
+
+// ServerScheme returns "https" or "http" for ntfy destinations, "" otherwise.
+func (d Destination) ServerScheme() string {
+	if d.typ != TypeNtfy {
+		return ""
+	}
+	if u, err := url.Parse(d.endpoint.Value()); err == nil {
+		return u.Scheme
+	}
+	return ""
+}
+
+// ServerHost returns the lowercase ntfy server host (no port, no path), ""
+// for other types. The Discord host is never reported here.
+func (d Destination) ServerHost() string {
+	if d.typ != TypeNtfy {
+		return ""
+	}
+	return d.host
+}
 
 // String, GoString, Format and LogValue expose the label only.
 func (d Destination) String() string   { return "alert destination " + d.label }
@@ -81,6 +109,7 @@ func NewDestination(s Spec) (Destination, error) {
 	d := Destination{
 		label: s.Label, typ: s.Type, names: s.IncludeMonitorNames,
 		private: s.AllowPrivateNetwork, http: s.AllowHTTP, caFile: s.CAFile,
+		files: SecretFiles{URL: s.URLFile, Topic: s.TopicFile, Token: s.TokenFile},
 	}
 	switch s.Type {
 	case TypeDiscord:
@@ -150,3 +179,6 @@ func NewDestination(s Spec) (Destination, error) {
 	}
 	return d, nil
 }
+
+// AllowHTTP reports the per-destination allow_http option as configured.
+func (d Destination) AllowHTTP() bool { return d.http }
