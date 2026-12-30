@@ -6,7 +6,7 @@
     - **Upyard can't alert if Upyard or its host is down.** A stopped container, a crashed host or a lost network connection means no message at all.
     - **Changes during a restart may be missed.** Alert state lives in memory only. After a restart Upyard learns the current state silently, so a monitor that changed while Upyard was stopped is not announced, and alerts still queued at shutdown are lost.
     - **Alerts shouldn't be anyone's only alerting.** Keep Uptime Kuma's own notifications for anything that matters. Upyard alerts are a convenience on top of them.
-    - **Names go to a third party and may contain hostnames.** Instance and monitor names are sent to Discord or to your ntfy server. Monitor names often contain hostnames or service names. Set `include_monitor_names` to `false` to leave monitor names out.
+    - **Names go to the destination and may contain hostnames.** Instance and monitor names are sent to Discord or to your ntfy server; Discord and any ntfy server you don't run yourself are third parties. Monitor names often contain hostnames or service names. Set `include_monitor_names` to `false` to leave monitor names out.
     - **Anyone who knows an unprotected ntfy topic can read it.** On a server without access control the topic is the only secret, so treat it like a password.
     - **Plain `http` sends messages and tokens unencrypted.** Use it only on a network you trust.
 

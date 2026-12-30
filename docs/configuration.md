@@ -123,7 +123,7 @@ Alerts are off unless `alerts.enabled` is `true`. Configs without an `alerts` ob
 | `server` | string | ntfy | Origin only: `https://host[:port]` (no path, query, fragment or userinfo). Any admin-chosen host; not a secret. |
 | `topic_file` | string | ntfy | Private file holding the topic (`^[-_A-Za-z0-9]{1,64}$`). **The topic is a secret**: anyone who knows the topic of an unprotected ntfy server can read its messages. |
 | `token_file` | string | ntfy | Optional private file with an access token, sent only to the configured `server`. |
-| `include_monitor_names` | bool | all | Default `true`. Set `false` to send "A monitor on <instance> is down" instead. Names go to a third party and may contain hostnames. |
+| `include_monitor_names` | bool | all | Default `true`. Set `false` to send "A monitor on <instance> is down" instead. Names may contain hostnames; Discord and any ntfy server you don't run yourself are third parties that receive them. |
 | `allow_private_network` | bool | ntfy | Default `false`. Allows RFC 1918, `fc00::/7` and `100.64.0.0/10` addresses. Ignored for Discord, which must always resolve to public addresses. |
 | `allow_http` | bool | ntfy | Default `false`. Permits `http://` **only** when the dialed address is private, so it requires `allow_private_network`. Messages and any token then travel unencrypted; Upyard logs a startup warning. |
 | `ca_file` | string | all | Optional PEM CA bundle (same rules as the instance `ca_file`) for a private CA. There is no option to skip TLS verification. |
