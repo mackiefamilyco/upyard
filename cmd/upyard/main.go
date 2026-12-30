@@ -43,6 +43,11 @@ import (
 // adminHashPassword defaults to auth.HashPassword and may be overridden in tests.
 var adminHashPassword = auth.HashPassword
 
+// migrateAuthStore defaults to authstore.Migrate and may be overridden in tests.
+var migrateAuthStore = authstore.Migrate
+
+const maxMigrateRetries = 5
+
 // openAdminAudit opens the configured append-only audit log for CLI recovery
 // commands. It is best-effort: recovery must never be blocked by an audit log
 // problem, so on failure it falls back to a stderr-only logger and warns.
@@ -176,11 +181,32 @@ func withLogTimezone(w io.Writer, cfg *config.Config, logger *slog.Logger) *slog
 // authstore.ErrReadOnlyStore — portable across read-only mounts (EROFS) and
 // write-permission denials (EACCES/EPERM). Errors while merely *reading* the
 // store (permissions, symlink, corruption) stay fatal: they are genuine
-// access problems and are never hidden as read-only. Returns false when
-// startup must stop.
+// access problems and are never hidden as read-only.
+//
+// If another writer replaces the store concurrently (authstore.ErrStoreChanged),
+// migrateStoreFile retries a bounded number of times and continues only if
+// re-checking confirms the current store is safe, readable and migrated;
+// invalid or insecure stores are never hidden. Returns false when startup must
+// stop.
 func migrateStoreFile(logger *slog.Logger, storeFile string) bool {
-	backupPath, migrated, err := authstore.Migrate(storeFile, time.Now())
-	if err != nil {
+	if logger != nil {
+		prev := slog.Default()
+		slog.SetDefault(logger)
+		defer slog.SetDefault(prev)
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < maxMigrateRetries; attempt++ {
+		backupPath, migrated, err := migrateAuthStore(storeFile, time.Now())
+		if err == nil {
+			if migrated {
+				logger.Info("migrated auth store to current schema",
+					slog.String("store_file", storeFile),
+					slog.String("backup", backupPath),
+				)
+			}
+			return true
+		}
 		if errors.Is(err, authstore.ErrReadOnlyStore) {
 			logger.Warn("auth store is read-only; continuing without migration",
 				slog.String("store_file", storeFile),
@@ -188,11 +214,51 @@ func migrateStoreFile(logger *slog.Logger, storeFile string) bool {
 			)
 			return true
 		}
+		if errors.Is(err, authstore.ErrStoreChanged) {
+			lastErr = err
+			continue
+		}
 		logger.Error("auth store migration failed",
 			slog.String("store_file", storeFile),
 			slog.String("error", err.Error()),
 		)
 		return false
+	}
+
+	// All bounded retries saw ErrStoreChanged. Continue only if a fresh
+	// safety-checked read confirms the current store is valid, secure,
+	// readable and already migrated.
+	migrated, checkErr := authstore.CheckMigrated(storeFile)
+	if checkErr != nil {
+		logger.Error("auth store migration failed after concurrent changes",
+			slog.String("store_file", storeFile),
+			slog.String("error", checkErr.Error()),
+		)
+		return false
+	}
+	if !migrated {
+		logger.Error("auth store migration failed",
+			slog.String("store_file", storeFile),
+			slog.String("error", lastErr.Error()),
+		)
+		return false
+	}
+	logger.Warn("auth store changed concurrently during migration; current store is already migrated",
+		slog.String("store_file", storeFile),
+	)
+	return true
+}
+
+// saveAdminStore writes doc to the configured auth store for an admin
+// recovery command only if the on-disk store still matches snap (captured when
+// the admin command originally read it). An unmigrated store is migrated in
+// the same locked write with a single 0600 backup holding the exact
+// pre-migration bytes; a concurrent modification or write error leaves the
+// store untouched and is returned.
+func saveAdminStore(logger *slog.Logger, storeFile string, doc *authstore.Document, snap authstore.FileSnapshot) (backupPath string, err error) {
+	backupPath, migrated, err := authstore.SaveFileIfUnchanged(storeFile, doc, snap, time.Now())
+	if err != nil {
+		return "", err
 	}
 	if migrated {
 		logger.Info("migrated auth store to current schema",
@@ -200,28 +266,7 @@ func migrateStoreFile(logger *slog.Logger, storeFile string) bool {
 			slog.String("backup", backupPath),
 		)
 	}
-	return true
-}
-
-// saveAdminStore writes doc to the configured auth store for an admin
-// recovery command. An unmigrated store is migrated first so its exact
-// pre-migration bytes are preserved in a 0600 backup before any modification;
-// the write then reuses that backup instead of piling up a second one, so at
-// most one backup is created per command. A migration or write error leaves
-// the store untouched and is returned.
-func saveAdminStore(logger *slog.Logger, storeFile string, doc *authstore.Document) (backupPath string, err error) {
-	migBackup, migrated, merr := authstore.Migrate(storeFile, time.Now())
-	if merr != nil {
-		return "", merr
-	}
-	if migrated {
-		logger.Info("migrated auth store to current schema",
-			slog.String("store_file", storeFile),
-			slog.String("backup", migBackup),
-		)
-		return migBackup, authstore.SaveFileAfterMigration(storeFile, doc)
-	}
-	return authstore.SaveFile(storeFile, doc, time.Now())
+	return backupPath, nil
 }
 
 func printAdminUsage(w io.Writer) {
@@ -310,7 +355,10 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 		return 2
 	}
 
+	prevDefault := slog.Default()
+	defer slog.SetDefault(prevDefault)
 	logger := slog.New(newLogHandler(stderr, nil))
+	slog.SetDefault(logger)
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
 		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
@@ -327,6 +375,7 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 		return 1
 	}
 	logger = withLogTimezone(stderr, cfg, logger)
+	slog.SetDefault(logger)
 
 	if cfg.Auth.Mode != config.AuthModePassword {
 		logger.Error("admin recovery failed: password auth is not enabled",
@@ -351,10 +400,19 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 	}
 
 	if cfg.Auth.StoreFile != "" {
-		var doc *authstore.Document
-		if _, statErr := os.Stat(cfg.Auth.StoreFile); statErr == nil {
-			doc, err = authstore.LoadFile(cfg.Auth.StoreFile)
-			if err != nil {
+		doc, snap, err := authstore.LoadFileSnapshot(cfg.Auth.StoreFile)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				doc, err = authstore.NewSeedDocument(cfg.Auth.Username, cfg.Auth.PasswordHash)
+				if err != nil {
+					logger.Error("admin recovery failed",
+						slog.String("action", "reset-password"),
+						slog.String("username", username),
+						slog.String("error", err.Error()),
+					)
+					return 1
+				}
+			} else {
 				logger.Error("admin recovery failed",
 					slog.String("action", "reset-password"),
 					slog.String("username", username),
@@ -362,23 +420,6 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 				)
 				return 1
 			}
-		} else if errors.Is(statErr, os.ErrNotExist) {
-			doc, err = authstore.NewSeedDocument(cfg.Auth.Username, cfg.Auth.PasswordHash)
-			if err != nil {
-				logger.Error("admin recovery failed",
-					slog.String("action", "reset-password"),
-					slog.String("username", username),
-					slog.String("error", err.Error()),
-				)
-				return 1
-			}
-		} else {
-			logger.Error("admin recovery failed",
-				slog.String("action", "reset-password"),
-				slog.String("username", username),
-				slog.String("error", statErr.Error()),
-			)
-			return 1
 		}
 
 		if doc.FindUser(username) < 0 {
@@ -433,7 +474,7 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 			return 1
 		}
 
-		backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc)
+		backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc, snap)
 		if err != nil {
 			logger.Error("admin recovery failed",
 				slog.String("action", "reset-password"),
@@ -571,7 +612,10 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		return 2
 	}
 
+	prevDefault := slog.Default()
+	defer slog.SetDefault(prevDefault)
 	logger := slog.New(newLogHandler(stderr, nil))
+	slog.SetDefault(logger)
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
 		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
@@ -588,6 +632,7 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		return 1
 	}
 	logger = withLogTimezone(stderr, cfg, logger)
+	slog.SetDefault(logger)
 
 	if cfg.Auth.Mode != config.AuthModePassword {
 		logger.Error("admin recovery failed: password auth is not enabled",
@@ -624,8 +669,9 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		return 1
 	}
 
-	if _, statErr := os.Stat(cfg.Auth.StoreFile); statErr != nil {
-		if errors.Is(statErr, os.ErrNotExist) {
+	doc, snap, err := authstore.LoadFileSnapshot(cfg.Auth.StoreFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			if username != cfg.Auth.Username {
 				logger.Error("admin recovery failed: user not found",
 					slog.String("action", "remove-passkeys"),
@@ -642,16 +688,6 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 			_, _ = fmt.Fprintf(stdout, "No passkeys registered for user %q.\n", username)
 			return 0
 		}
-		logger.Error("admin recovery failed",
-			slog.String("action", "remove-passkeys"),
-			slog.String("username", username),
-			slog.String("error", statErr.Error()),
-		)
-		return 1
-	}
-
-	doc, err := authstore.LoadFile(cfg.Auth.StoreFile)
-	if err != nil {
 		logger.Error("admin recovery failed",
 			slog.String("action", "remove-passkeys"),
 			slog.String("username", username),
@@ -693,7 +729,7 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		return 0
 	}
 
-	backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc)
+	backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc, snap)
 	if err != nil {
 		logger.Error("admin recovery failed",
 			slog.String("action", "remove-passkeys"),
@@ -750,7 +786,10 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		return 2
 	}
 
+	prevDefault := slog.Default()
+	defer slog.SetDefault(prevDefault)
 	logger := slog.New(newLogHandler(stderr, nil))
+	slog.SetDefault(logger)
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
 		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
@@ -767,6 +806,7 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		return 1
 	}
 	logger = withLogTimezone(stderr, cfg, logger)
+	slog.SetDefault(logger)
 
 	if cfg.Auth.Mode != config.AuthModePassword {
 		logger.Error("admin recovery failed: password auth is not enabled",
@@ -803,8 +843,9 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		return 1
 	}
 
-	if _, statErr := os.Stat(cfg.Auth.StoreFile); statErr != nil {
-		if errors.Is(statErr, os.ErrNotExist) {
+	doc, snap, err := authstore.LoadFileSnapshot(cfg.Auth.StoreFile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			if username != cfg.Auth.Username {
 				logger.Error("admin recovery failed: user not found",
 					slog.String("action", "disable-2fa"),
@@ -821,16 +862,6 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 			_, _ = fmt.Fprintf(stdout, "Two-factor authentication is not enabled for user %q.\n", username)
 			return 0
 		}
-		logger.Error("admin recovery failed",
-			slog.String("action", "disable-2fa"),
-			slog.String("username", username),
-			slog.String("error", statErr.Error()),
-		)
-		return 1
-	}
-
-	doc, err := authstore.LoadFile(cfg.Auth.StoreFile)
-	if err != nil {
 		logger.Error("admin recovery failed",
 			slog.String("action", "disable-2fa"),
 			slog.String("username", username),
@@ -872,7 +903,7 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		return 0
 	}
 
-	backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc)
+	backupPath, err := saveAdminStore(logger, cfg.Auth.StoreFile, doc, snap)
 	if err != nil {
 		logger.Error("admin recovery failed",
 			slog.String("action", "disable-2fa"),
@@ -993,7 +1024,10 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		return 2
 	}
 
+	prevDefault := slog.Default()
+	defer slog.SetDefault(prevDefault)
 	logger := slog.New(newLogHandler(stderr, nil))
+	slog.SetDefault(logger)
 
 	var cfg *config.Config
 	var err error
@@ -1028,6 +1062,7 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		return 1
 	}
 	logger = withLogTimezone(stderr, cfg, logger)
+	slog.SetDefault(logger)
 
 	// Normalize the auth store to the current additive schema before anything
 	// caches it (see migrateStoreFile); a read-only store only produces a
@@ -1242,7 +1277,10 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// Logs MUST go exclusively to stderr so stdout carries only newline-delimited JSON-RPC.
+	prevDefault := slog.Default()
+	defer slog.SetDefault(prevDefault)
 	logger := slog.New(newLogHandler(stderr, nil))
+	slog.SetDefault(logger)
 
 	cfgPath, err := config.ResolvePath(*configFlag)
 	if err != nil {
@@ -1256,6 +1294,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	logger = withLogTimezone(stderr, cfg, logger)
+	slog.SetDefault(logger)
 
 	// Normalize the auth store to the current additive schema before anything
 	// caches it (see migrateStoreFile); a read-only store only produces a

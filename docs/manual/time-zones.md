@@ -152,19 +152,32 @@ not yet in the per-user time-zone format:
 3. Otherwise — including a store whose bytes are exactly what a pre-release
    build wrote, or one with a `null` `timezone` — a private (`0600`) backup
    of the exact previous bytes is written next to the store as
-   `auth.json.bak-<timestamp>`. If the backup fails, the store is left
+   `auth.json.bak-<timestamp>` and both the backup file and its directory are
+   fsynced before replacing the store. If the backup fails, the store is left
    completely untouched and startup stops with an error.
-4. The store is rewritten atomically (temp file, fsync, rename, mode `0600`)
-   so each user gains the explicit marker. Users, password hashes, passkeys,
-   encrypted TOTP secrets, recovery codes, forced-password-change flags and
-   unknown fields are preserved. Sessions are never stored in the auth store
-   (they live in server memory), so the migration cannot sign anyone out.
+4. The store is rewritten atomically (temp file, fsync, unchanged-before-rename
+   verification, rename, directory fsync, mode `0600`) while holding the
+   exclusive advisory lock (`flock`) through the rename, so each user gains the
+   explicit marker. If another process replaced the store while waiting for the
+   lock, Upyard reopens the current file (bounded) instead of reading the old
+   inode; on concurrent startup migration races, it retries a bounded number of
+   times and continues only if the current store is safe, readable, and
+   migrated. On filesystems where advisory locking is unsupported (for example
+   NFS `EBADF` on read-only descriptors, `nolock` `ENOLCK`, FUSE/driver
+   `ENOTSUP`/`EOPNOTSUPP`/`ENOSYS`, or `EROFS`), Upyard logs a warning and
+   continues while still enforcing the unchanged-before-rename check. Users,
+   password hashes, passkeys, encrypted TOTP secrets, recovery codes,
+   forced-password-change flags and unknown fields are preserved. Sessions are
+   never stored in the auth store (they live in server memory), so the
+   migration cannot sign anyone out.
 
 The same guarantee covers every write path: CLI admin commands (`admin
 reset-password`, `admin remove-passkeys`, `admin disable-2fa`) and
-authenticated writes migrate an unmigrated store first and reuse that backup
-instead of creating a second one, so an unmigrated store is never modified
-without its pre-migration backup.
+authenticated writes migrate an unmigrated store in the same locked write with
+a single backup of the exact pre-migration bytes, so an unmigrated store is
+never modified without its pre-migration backup. Admin commands also refuse to
+overwrite changes made to the store after they originally read it (for example
+while `reset-password` waits for stdin).
 
 **Read-only stores.** If the store or its data directory is read-only (for
 example a volume mounted read-only), the backup cannot be created. Startup is

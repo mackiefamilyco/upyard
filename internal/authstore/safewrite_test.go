@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -519,4 +521,906 @@ func TestBackupSourceSizeCap(t *testing.T) {
 	if _, _, err := readBackupSource(f, bigPath); err == nil || !strings.Contains(err.Error(), "maximum size") {
 		t.Fatalf("readBackupSource(oversized) = %v, want size-cap error", err)
 	}
+}
+
+// TestLockStoreFileUnsupportedErrorsWarnAndContinue verifies that unsupported
+// advisory-locking errors (NFS EBADF on O_RDONLY, nolock ENOLCK, FUSE/driver
+// ENOTSUP/EOPNOTSUPP/ENOSYS, and EROFS from locking) emit a warning and let
+// migrations, saves, updates and admin writes continue while still relying on
+// the unchanged-before-rename check.
+func TestLockStoreFileUnsupportedErrorsWarnAndContinue(t *testing.T) {
+	unsupported := []struct {
+		name  string
+		errno syscall.Errno
+	}{
+		{"EBADF", syscall.EBADF},
+		{"ENOLCK", syscall.ENOLCK},
+		{"ENOTSUP", syscall.ENOTSUP},
+		{"EOPNOTSUPP", syscall.EOPNOTSUPP},
+		{"ENOSYS", syscall.ENOSYS},
+		{"EROFS", syscall.EROFS},
+	}
+
+	for _, tc := range unsupported {
+		t.Run(tc.name, func(t *testing.T) {
+			origFlock := flockFile
+			t.Cleanup(func() { flockFile = origFlock })
+			flockFile = func(_ int, how int) error {
+				if how == syscall.LOCK_UN {
+					t.Errorf("unexpected LOCK_UN after unsupported LOCK_EX (%s)", tc.name)
+					return nil
+				}
+				return tc.errno
+			}
+
+			var logBuf bytes.Buffer
+			prevLogger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+			t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+			dir := t.TempDir()
+			path, _ := writeLegacySeedStore(t, dir, "admin", "unsup-pass")
+
+			// Migrate succeeds with a warning.
+			bak, migrated, err := Migrate(path, time.Now())
+			if err != nil {
+				t.Fatalf("Migrate with %s: %v", tc.name, err)
+			}
+			if !migrated || bak == "" {
+				t.Fatalf("Migrate with %s: migrated=%v bak=%q, want true and backup", tc.name, migrated, bak)
+			}
+			if !strings.Contains(logBuf.String(), "level=WARN") || !strings.Contains(logBuf.String(), "advisory file locking is unsupported") {
+				t.Errorf("expected unsupported-lock warning in slog output, got: %q", logBuf.String())
+			}
+
+			// SaveFile succeeds with a warning.
+			logBuf.Reset()
+			doc, err := LoadFile(path)
+			if err != nil {
+				t.Fatalf("LoadFile: %v", err)
+			}
+			if err := doc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SaveFile(path, doc, time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("SaveFile with %s: %v", tc.name, err)
+			}
+			if !strings.Contains(logBuf.String(), "level=WARN") {
+				t.Errorf("SaveFile with %s did not log warning: %q", tc.name, logBuf.String())
+			}
+
+			// Reloader.Update succeeds with a warning.
+			logBuf.Reset()
+			r, err := NewReloader(path, "", "admin", secret.Secret{})
+			if err != nil {
+				t.Fatalf("NewReloader: %v", err)
+			}
+			if _, _, err := r.Update(time.Now().Add(2*time.Second), func(d *Document) error {
+				return d.SetUserTimezone("admin", "America/Phoenix")
+			}); err != nil {
+				t.Fatalf("Reloader.Update with %s: %v", tc.name, err)
+			}
+			if !strings.Contains(logBuf.String(), "level=WARN") {
+				t.Errorf("Reloader.Update with %s did not log warning: %q", tc.name, logBuf.String())
+			}
+
+			// SaveFileIfUnchanged succeeds with a warning.
+			logBuf.Reset()
+			doc, snap, err := LoadFileSnapshot(path)
+			if err != nil {
+				t.Fatalf("LoadFileSnapshot: %v", err)
+			}
+			if err := doc.SetUserTimezone("admin", "UTC"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := SaveFileIfUnchanged(path, doc, snap, time.Now().Add(3*time.Second)); err != nil {
+				t.Fatalf("SaveFileIfUnchanged with %s: %v", tc.name, err)
+			}
+			if !strings.Contains(logBuf.String(), "level=WARN") {
+				t.Errorf("SaveFileIfUnchanged with %s did not log warning: %q", tc.name, logBuf.String())
+			}
+		})
+	}
+
+	t.Run("unchanged-before-rename still aborts concurrent modification without flock", func(t *testing.T) {
+		origFlock := flockFile
+		t.Cleanup(func() { flockFile = origFlock })
+		flockFile = func(_ int, how int) error {
+			if how == syscall.LOCK_EX {
+				return syscall.EBADF
+			}
+			return nil
+		}
+
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "race-pass")
+		r, err := NewReloader(path, "", "admin", secret.Secret{})
+		if err != nil {
+			t.Fatalf("NewReloader: %v", err)
+		}
+
+		_, _, err = r.Update(time.Now(), func(doc *Document) error {
+			// Simulate another writer replacing path mid-update while flock is unavailable.
+			otherDoc, err := LoadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := otherDoc.SetUserTimezone("admin", "Asia/Tokyo"); err != nil {
+				return err
+			}
+			otherBytes, err := Encode(otherDoc)
+			if err != nil {
+				return err
+			}
+			tmp := filepath.Join(dir, "concurrent.tmp")
+			if err := os.WriteFile(tmp, otherBytes, 0o600); err != nil {
+				return err
+			}
+			if err := os.Rename(tmp, path); err != nil {
+				return err
+			}
+			return doc.SetUserTimezone("admin", "Europe/Berlin")
+		})
+		if !errors.Is(err, ErrStoreChanged) {
+			t.Fatalf("Update with concurrent swap and unsupported flock = %v, want ErrStoreChanged", err)
+		}
+		diskDoc, err := LoadFile(path)
+		if err != nil {
+			t.Fatalf("LoadFile: %v", err)
+		}
+		if got, _ := diskDoc.UserTimezone("admin"); got != "Asia/Tokyo" {
+			t.Errorf("concurrent writer's change lost: got %q, want Asia/Tokyo", got)
+		}
+	})
+}
+
+// TestLockStoreFileOtherErrorsRemainFatal verifies that lock errors other than
+// the explicit unsupported-locking errnos remain fatal and are never hidden as
+// warnings or read-only errors.
+func TestLockStoreFileOtherErrorsRemainFatal(t *testing.T) {
+	fatalErrs := []struct {
+		name  string
+		errno syscall.Errno
+	}{
+		{"EIO", syscall.EIO},
+		{"EINVAL", syscall.EINVAL},
+		{"EACCES", syscall.EACCES},
+		{"EPERM", syscall.EPERM},
+		{"ENOMEM", syscall.ENOMEM},
+	}
+
+	for _, tc := range fatalErrs {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path, before := writeLegacySeedStore(t, dir, "admin", "fatal-lock-pass")
+
+			r, err := NewReloader(path, "", "admin", secret.Secret{})
+			if err != nil {
+				t.Fatalf("NewReloader: %v", err)
+			}
+			doc, snap, err := LoadFileSnapshot(path)
+			if err != nil {
+				t.Fatalf("LoadFileSnapshot: %v", err)
+			}
+
+			origFlock := flockFile
+			t.Cleanup(func() { flockFile = origFlock })
+			flockFile = func(_ int, _ int) error { return tc.errno }
+
+			if _, _, err := Migrate(path, time.Now()); !errors.Is(err, tc.errno) || errors.Is(err, ErrReadOnlyStore) {
+				t.Errorf("Migrate(%s) = %v, want wrap of %s (and not ErrReadOnlyStore)", tc.name, err, tc.name)
+			}
+			if _, err := SaveFile(path, doc, time.Now()); !errors.Is(err, tc.errno) {
+				t.Errorf("SaveFile(%s) = %v, want wrap of %s", tc.name, err, tc.name)
+			}
+			if _, err := WriteFileAtomicWithBackup(path, []byte("new"), time.Now()); !errors.Is(err, tc.errno) {
+				t.Errorf("WriteFileAtomicWithBackup(%s) = %v, want wrap of %s", tc.name, err, tc.name)
+			}
+			if _, _, err := r.Update(time.Now(), func(d *Document) error {
+				return d.SetUserTimezone("admin", "UTC")
+			}); !errors.Is(err, tc.errno) || errors.Is(err, ErrReadOnlyStore) {
+				t.Errorf("Reloader.Update(%s) = %v, want wrap of %s (and not ErrReadOnlyStore)", tc.name, err, tc.name)
+			}
+			if _, _, err := SaveFileIfUnchanged(path, doc, snap, time.Now()); !errors.Is(err, tc.errno) {
+				t.Errorf("SaveFileIfUnchanged(%s) = %v, want wrap of %s", tc.name, err, tc.name)
+			}
+
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(after, before) {
+				t.Error("store was modified despite fatal lock error")
+			}
+			if backups, _ := filepath.Glob(path + ".bak-*"); len(backups) != 0 {
+				t.Errorf("unexpected backups created despite fatal lock error: %v", backups)
+			}
+		})
+	}
+}
+
+// TestOpenAndLockReopensWhenInodeReplacedWhileWaiting proves that a process
+// waiting on the old inode's flock detects the rename after acquiring the lock,
+// reopens the current inode instead of reading stale bytes or writing a stale
+// backup, and sees the already-migrated store cleanly.
+func TestOpenAndLockReopensWhenInodeReplacedWhileWaiting(t *testing.T) {
+	dir := t.TempDir()
+	path, _ := writeLegacySeedStore(t, dir, "admin", "reopen-pass")
+
+	holder, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("hold flock: %v", err)
+	}
+
+	type migrateRes struct {
+		backup   string
+		migrated bool
+		err      error
+	}
+	done := make(chan migrateRes, 1)
+	go func() {
+		bak, mig, err := Migrate(path, time.Now())
+		done <- migrateRes{backup: bak, migrated: mig, err: err}
+	}()
+
+	select {
+	case res := <-done:
+		t.Fatalf("Migrate did not wait on holder flock: %+v", res)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Simulate the holder migrating and atomically replacing path with a new inode.
+	migratedDoc, err := NewSeedDocument("admin", fastHash(t, "reopen-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migratedDoc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+		t.Fatal(err)
+	}
+	migratedBytes, err := Encode(migratedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "replacement.tmp")
+	if err := os.WriteFile(tmp, migratedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+
+	// Release the old inode lock; Migrate must reopen the new inode and see it
+	// is already migrated, without writing a stale backup or returning ErrStoreChanged.
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("Migrate after inode replacement = %v, want nil", res.err)
+	}
+	if res.migrated {
+		t.Error("Migrate reported migrated=true even though replacement was already migrated")
+	}
+	if res.backup != "" {
+		t.Errorf("Migrate created unexpected stale backup: %q", res.backup)
+	}
+	if backups, _ := filepath.Glob(path + ".bak-*"); len(backups) != 0 {
+		t.Errorf("expected no stale backups, got %v", backups)
+	}
+	doc, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if got, _ := doc.UserTimezone("admin"); got != "Europe/Berlin" {
+		t.Errorf("replacement store overwritten: timezone=%q, want Europe/Berlin", got)
+	}
+}
+
+// TestOpenAndLockReopenBoundedOnContinuousReplacement verifies that the reopen
+// loop is bounded and returns ErrStoreChanged when path keeps changing on every
+// lock attempt.
+func TestOpenAndLockReopenBoundedOnContinuousReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := writeSeedStore(t, dir, "admin", "bounded-pass")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var attempts int
+	origFlock := flockFile
+	t.Cleanup(func() { flockFile = origFlock })
+	flockFile = func(_ int, how int) error {
+		if how == syscall.LOCK_EX {
+			attempts++
+			tmp := filepath.Join(dir, fmt.Sprintf("swap-%d.tmp", attempts))
+			if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+				return err
+			}
+			if err := os.Rename(tmp, path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	f, unlock, err := openAndLockStoreFile(path)
+	if err == nil {
+		unlock()
+		_ = f.Close()
+		t.Fatal("openAndLockStoreFile succeeded despite continuous inode replacement")
+	}
+	if !errors.Is(err, ErrStoreChanged) {
+		t.Fatalf("openAndLockStoreFile error = %v, want ErrStoreChanged", err)
+	}
+	if attempts != maxLockReopenAttempts {
+		t.Errorf("reopen attempts = %d, want %d", attempts, maxLockReopenAttempts)
+	}
+}
+
+// TestReloaderUpdateReopensWhenInodeReplacedWhileWaiting proves that a
+// concurrent Reloader.Update waiting on the old inode's flock reopens the new
+// inode, merges its mutation onto the latest store, and reports externalReload.
+func TestReloaderUpdateReopensWhenInodeReplacedWhileWaiting(t *testing.T) {
+	dir := t.TempDir()
+	doc, err := NewSeedDocument("alice", fastHash(t, "alice-pass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Users = append(doc.Users, User{
+		Username: "bob",
+		Password: &PasswordCredential{
+			Algo: PasswordAlgoArgon2id,
+			Hash: fastHash(t, "bob-pass"),
+		},
+		Passkeys:      json.RawMessage("[]"),
+		TOTP:          json.RawMessage("null"),
+		RecoveryCodes: json.RawMessage("[]"),
+	})
+	raw, err := Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := NewReloader(path, "", "alice", secret.Secret{})
+	if err != nil {
+		t.Fatalf("NewReloader: %v", err)
+	}
+
+	holder, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Close() }()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("hold flock: %v", err)
+	}
+
+	type updateRes struct {
+		extReload bool
+		err       error
+	}
+	done := make(chan updateRes, 1)
+	go func() {
+		_, ext, err := r.Update(time.Now(), func(d *Document) error {
+			return d.SetUserTimezone("alice", "America/New_York")
+		})
+		done <- updateRes{extReload: ext, err: err}
+	}()
+
+	select {
+	case res := <-done:
+		t.Fatalf("Update did not wait on holder flock: %+v", res)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Holder updates bob and atomically replaces path.
+	if err := doc.SetUserTimezone("bob", "Asia/Tokyo"); err != nil {
+		t.Fatal(err)
+	}
+	updatedBytes, err := Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, "bob.tmp")
+	if err := os.WriteFile(tmp, updatedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("Update after inode replacement: %v", res.err)
+	}
+	if !res.extReload {
+		t.Error("expected externalReload=true after concurrent replacement")
+	}
+	after, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if got, _ := after.UserTimezone("alice"); got != "America/New_York" {
+		t.Errorf("alice timezone = %q, want America/New_York", got)
+	}
+	if got, _ := after.UserTimezone("bob"); got != "Asia/Tokyo" {
+		t.Errorf("bob timezone = %q, want Asia/Tokyo (concurrent change lost)", got)
+	}
+}
+
+// TestWriteFileAtomicWithBackupHoldsLockThroughRename verifies that SaveFile
+// and WriteFileAtomicWithBackup hold the exclusive advisory lock continuously
+// from backup creation through the atomic rename (and release it afterward),
+// with directory fsyncs after backup creation and after the rename.
+func TestWriteFileAtomicWithBackupHoldsLockThroughRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target.txt")
+	oldBytes := []byte("original-content\n")
+	newBytes := []byte("updated-content\n")
+	if err := os.WriteFile(path, oldBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu             sync.Mutex
+		locked         bool
+		syncCalls      int
+		lockedAtBackup bool
+		lockedAtRename bool
+		unlockedCount  int
+	)
+	origFlock := flockFile
+	origSyncDir := syncDir
+	t.Cleanup(func() {
+		flockFile = origFlock
+		syncDir = origSyncDir
+	})
+	flockFile = func(fd, how int) error {
+		err := origFlock(fd, how)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch how {
+		case syscall.LOCK_EX:
+			locked = true
+		case syscall.LOCK_UN:
+			locked = false
+			unlockedCount++
+		}
+		return nil
+	}
+	syncDir = func(d string) {
+		origSyncDir(d)
+		mu.Lock()
+		defer mu.Unlock()
+		if d != dir {
+			return
+		}
+		syncCalls++
+		cur, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("ReadFile during syncDir #%d: %v", syncCalls, err)
+			return
+		}
+		switch syncCalls {
+		case 1:
+			// First directory sync must occur after backup creation and BEFORE rename,
+			// while the lock is still held.
+			lockedAtBackup = locked
+			if !bytes.Equal(cur, oldBytes) {
+				t.Errorf("syncDir #1 saw replaced target already; want original bytes before rename")
+			}
+			backups, _ := filepath.Glob(path + ".bak-*")
+			if len(backups) != 1 {
+				t.Errorf("syncDir #1 expected 1 backup on disk, got %v", backups)
+			}
+		case 2:
+			// Second directory sync must occur after rename, STILL while locked.
+			lockedAtRename = locked
+			if !bytes.Equal(cur, newBytes) {
+				t.Errorf("syncDir #2 did not see renamed target bytes")
+			}
+		}
+	}
+
+	bak, err := WriteFileAtomicWithBackup(path, newBytes, time.Now())
+	if err != nil {
+		t.Fatalf("WriteFileAtomicWithBackup: %v", err)
+	}
+	if bak == "" {
+		t.Fatal("expected backup path")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if syncCalls != 2 {
+		t.Errorf("syncDir calls = %d, want 2 (after backup and after rename)", syncCalls)
+	}
+	if !lockedAtBackup {
+		t.Error("lock was not held during post-backup directory fsync")
+	}
+	if !lockedAtRename {
+		t.Error("lock was released before rename completed")
+	}
+	if locked || unlockedCount != 1 {
+		t.Errorf("lock state after return: locked=%v unlockedCount=%d, want false and 1", locked, unlockedCount)
+	}
+}
+
+// TestSaveFileIfUnchangedGuardsAndSingleBackupMigration verifies that
+// SaveFileIfUnchanged refuses to overwrite concurrent modifications, creations,
+// or removals since LoadFileSnapshot, and migrates an unmigrated store with a
+// single 0600 backup while holding the lock through rename.
+func TestSaveFileIfUnchangedGuardsAndSingleBackupMigration(t *testing.T) {
+	t.Run("refuses concurrent atomic replacement", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "orig-pass")
+
+		doc, snap, err := LoadFileSnapshot(path)
+		if err != nil {
+			t.Fatalf("LoadFileSnapshot: %v", err)
+		}
+
+		// Another writer updates the store via atomic replacement.
+		otherDoc, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := otherDoc.SetUserTimezone("admin", "Asia/Tokyo"); err != nil {
+			t.Fatal(err)
+		}
+		otherBytes, err := Encode(otherDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := filepath.Join(dir, "other.tmp")
+		if err := os.WriteFile(tmp, otherBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := doc.SetUserTimezone("admin", "America/New_York"); err != nil {
+			t.Fatal(err)
+		}
+		bak, mig, err := SaveFileIfUnchanged(path, doc, snap, time.Now())
+		if !errors.Is(err, ErrStoreChanged) {
+			t.Fatalf("SaveFileIfUnchanged after concurrent replacement = %v, want ErrStoreChanged", err)
+		}
+		if bak != "" || mig {
+			t.Errorf("unexpected bak=%q mig=%v on ErrStoreChanged", bak, mig)
+		}
+		if backups, _ := filepath.Glob(path + ".bak-*"); len(backups) != 0 {
+			t.Errorf("unexpected backups on rejected write: %v", backups)
+		}
+		diskDoc, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := diskDoc.UserTimezone("admin"); got != "Asia/Tokyo" {
+			t.Errorf("concurrent change overwritten: got %q, want Asia/Tokyo", got)
+		}
+	})
+
+	t.Run("refuses concurrent in-place edit with same inode size and mtime", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "inplace-pass")
+		initDoc, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := initDoc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+			t.Fatal(err)
+		}
+		initBytes, err := Encode(initDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, initBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origInfo, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		doc, snap, err := LoadFileSnapshot(path)
+		if err != nil {
+			t.Fatalf("LoadFileSnapshot: %v", err)
+		}
+
+		// Replace "Europe/Berlin" with same-length "Europe/Madrid" in place and
+		// restore the original mtime so only the content digest differs.
+		mutatedBytes := bytes.Replace(initBytes, []byte("Europe/Berlin"), []byte("Europe/Madrid"), 1)
+		if len(mutatedBytes) != len(initBytes) {
+			t.Fatalf("expected same byte length (%d vs %d)", len(mutatedBytes), len(initBytes))
+		}
+		if err := os.WriteFile(path, mutatedBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := doc.SetMustChangePassword("admin", true); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SaveFileIfUnchanged(path, doc, snap, time.Now()); !errors.Is(err, ErrStoreChanged) {
+			t.Fatalf("SaveFileIfUnchanged after same-size in-place edit = %v, want ErrStoreChanged", err)
+		}
+	})
+
+	t.Run("refuses concurrent creation when snapshot expected missing store", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "auth.json")
+		seedDoc, err := NewSeedDocument("admin", fastHash(t, "seed-pass"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Another process creates path before our save runs.
+		concurrentDoc, err := NewSeedDocument("admin", fastHash(t, "concurrent-pass"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := concurrentDoc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SaveFile(path, concurrentDoc, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		var missingSnap FileSnapshot
+		if _, _, err := SaveFileIfUnchanged(path, seedDoc, missingSnap, time.Now()); !errors.Is(err, ErrStoreChanged) {
+			t.Fatalf("SaveFileIfUnchanged when file appeared = %v, want ErrStoreChanged", err)
+		}
+		diskDoc, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := diskDoc.UserTimezone("admin"); got != "Europe/Berlin" {
+			t.Errorf("concurrently created store overwritten: got %q, want Europe/Berlin", got)
+		}
+	})
+
+	t.Run("refuses concurrent removal", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "remove-pass")
+
+		doc, snap, err := LoadFileSnapshot(path)
+		if err != nil {
+			t.Fatalf("LoadFileSnapshot: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SaveFileIfUnchanged(path, doc, snap, time.Now()); !errors.Is(err, ErrStoreChanged) {
+			t.Fatalf("SaveFileIfUnchanged after removal = %v, want ErrStoreChanged", err)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("removed store was recreated: err=%v", err)
+		}
+	})
+
+	t.Run("migrates legacy store with single backup while holding lock", func(t *testing.T) {
+		dir := t.TempDir()
+		path, legacy := writeLegacySeedStore(t, dir, "admin", "legacy-admin-pass")
+
+		doc, snap, err := LoadFileSnapshot(path)
+		if err != nil {
+			t.Fatalf("LoadFileSnapshot: %v", err)
+		}
+		if err := doc.SetMustChangePassword("admin", true); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			mu             sync.Mutex
+			locked         bool
+			lockedAtBackup bool
+			lockedAtRename bool
+			syncCalls      int
+		)
+		origFlock := flockFile
+		origSyncDir := syncDir
+		t.Cleanup(func() {
+			flockFile = origFlock
+			syncDir = origSyncDir
+		})
+		flockFile = func(fd, how int) error {
+			err := origFlock(fd, how)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			locked = (how == syscall.LOCK_EX)
+			return nil
+		}
+		syncDir = func(d string) {
+			origSyncDir(d)
+			mu.Lock()
+			defer mu.Unlock()
+			if d != dir {
+				return
+			}
+			syncCalls++
+			if syncCalls == 1 {
+				lockedAtBackup = locked
+			} else if syncCalls == 2 {
+				lockedAtRename = locked
+			}
+		}
+
+		bak, mig, err := SaveFileIfUnchanged(path, doc, snap, time.Now())
+		if err != nil {
+			t.Fatalf("SaveFileIfUnchanged: %v", err)
+		}
+		if !mig {
+			t.Error("expected migrated=true for legacy store")
+		}
+		backups, err := filepath.Glob(path + ".bak-*")
+		if err != nil || len(backups) != 1 || backups[0] != bak {
+			t.Fatalf("expected exactly 1 backup %q, got %v (err=%v)", bak, backups, err)
+		}
+		bakBytes, err := os.ReadFile(bak)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(bakBytes, legacy) {
+			t.Error("backup does not hold exact pre-migration bytes")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if syncCalls != 2 || !lockedAtBackup || !lockedAtRename || locked {
+			t.Errorf("lock/sync invariants failed: syncCalls=%d lockedAtBackup=%v lockedAtRename=%v lockedAfter=%v",
+				syncCalls, lockedAtBackup, lockedAtRename, locked)
+		}
+	})
+}
+
+// TestBackupFsyncsDirBeforeReplacingStore asserts that Migrate, SaveFile,
+// Reloader.Update, and SaveFileIfUnchanged all fsync the directory after
+// creating the backup file and before atomically replacing the store.
+func TestBackupFsyncsDirBeforeReplacingStore(t *testing.T) {
+	checkBarrier := func(t *testing.T, dir, path string, oldBytes []byte, runOp func() error) {
+		t.Helper()
+		var (
+			mu        sync.Mutex
+			syncCalls int
+		)
+		origSyncDir := syncDir
+		t.Cleanup(func() { syncDir = origSyncDir })
+		syncDir = func(d string) {
+			origSyncDir(d)
+			mu.Lock()
+			defer mu.Unlock()
+			if d != dir {
+				return
+			}
+			syncCalls++
+			cur, err := os.ReadFile(path)
+			if err != nil {
+				t.Errorf("ReadFile during syncDir #%d: %v", syncCalls, err)
+				return
+			}
+			switch syncCalls {
+			case 1:
+				backups, _ := filepath.Glob(path + ".bak-*")
+				if len(backups) == 0 {
+					t.Error("syncDir #1 ran before backup file existed")
+				} else {
+					bakBytes, err := os.ReadFile(backups[0])
+					if err != nil || !bytes.Equal(bakBytes, oldBytes) {
+						t.Errorf("syncDir #1 backup bytes mismatch (err=%v)", err)
+					}
+				}
+				if !bytes.Equal(cur, oldBytes) {
+					t.Error("syncDir #1 ran AFTER store was already replaced; must fsync dir before replacing store")
+				}
+			case 2:
+				if bytes.Equal(cur, oldBytes) {
+					t.Error("syncDir #2 ran before store was replaced")
+				}
+			}
+		}
+
+		if err := runOp(); err != nil {
+			t.Fatalf("operation failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if syncCalls != 2 {
+			t.Errorf("syncDir calls = %d, want 2 (post-backup and post-rename)", syncCalls)
+		}
+	}
+
+	t.Run("Migrate", func(t *testing.T) {
+		dir := t.TempDir()
+		path, legacy := writeLegacySeedStore(t, dir, "admin", "fsync-migrate")
+		checkBarrier(t, dir, path, legacy, func() error {
+			_, _, err := Migrate(path, time.Now())
+			return err
+		})
+	})
+
+	t.Run("SaveFile", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "fsync-save")
+		oldBytes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := doc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+			t.Fatal(err)
+		}
+		checkBarrier(t, dir, path, oldBytes, func() error {
+			_, err := SaveFile(path, doc, time.Now())
+			return err
+		})
+	})
+
+	t.Run("Reloader.Update", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "fsync-update")
+		oldBytes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := NewReloader(path, "", "admin", secret.Secret{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBarrier(t, dir, path, oldBytes, func() error {
+			_, _, err := r.Update(time.Now(), func(d *Document) error {
+				return d.SetUserTimezone("admin", "America/Phoenix")
+			})
+			return err
+		})
+	})
+
+	t.Run("SaveFileIfUnchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeSeedStore(t, dir, "admin", "fsync-unchanged")
+		oldBytes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, snap, err := LoadFileSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := doc.SetUserTimezone("admin", "UTC"); err != nil {
+			t.Fatal(err)
+		}
+		checkBarrier(t, dir, path, oldBytes, func() error {
+			_, _, err := SaveFileIfUnchanged(path, doc, snap, time.Now())
+			return err
+		})
+	})
 }

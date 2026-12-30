@@ -25,6 +25,7 @@ import (
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/authstore"
 	"github.com/mackiefamilyco/upyard/internal/config"
+	"github.com/mackiefamilyco/upyard/internal/secret"
 )
 
 func TestLogHandlerFormatsTimesAsUTCRFC3339(t *testing.T) {
@@ -2025,4 +2026,370 @@ func TestServeReadOnlyAuthStoreContinuesWithWarning(t *testing.T) {
 	if err != nil || len(backups) != 0 {
 		t.Fatalf("expected no backups, got %v (err=%v)", backups, err)
 	}
+}
+
+// TestServeStartupDefaultSlogReachesStderrWithLogTimezone verifies that after
+// logger setup (including withLogTimezone), warnings emitted through the
+// default slog logger during startup migration (such as an unsupported-flock
+// warning from authstore) reach the user's stderr with the configured log
+// time zone rather than being lost or misdirected.
+func TestServeStartupDefaultSlogReachesStderrWithLogTimezone(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kuma.key"), []byte("uk2_slog_default_key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(dir, "auth.json")
+	doc, err := authstore.NewSeedDocument("admin", secret.New(fastTestHash(t, "slog-pass")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authstore.SaveFile(storePath, doc, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	hold, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Close() }()
+	_, port, err := net.SplitHostPort(hold.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(dir, "config.json")
+	// America/Phoenix is UTC-7 year-round (no DST), so the offset check is
+	// deterministic on any date.
+	cfgJSON := `{
+		"listen_addr": "127.0.0.1:` + port + `",
+		"log_timezone": "America/Phoenix",
+		"auth": {"mode": "password", "store_file": "auth.json"},
+		"instances": [{"name": "k1", "url": "http://127.0.0.1:1", "allow_http": true, "api_key_file": "kuma.key"}]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origMigrate := migrateAuthStore
+	t.Cleanup(func() { migrateAuthStore = origMigrate })
+	migrateAuthStore = func(path string, now time.Time) (string, bool, error) {
+		slog.Warn("simulated unsupported flock warning", slog.String("store_file", path))
+		return origMigrate(path, now)
+	}
+
+	var stderr bytes.Buffer
+	_ = run([]string{"serve", "-config", cfgPath}, strings.NewReader(""), &bytes.Buffer{}, &stderr)
+
+	out := stderr.String()
+	if !strings.Contains(out, "simulated unsupported flock warning") {
+		t.Fatalf("default slog warning did not reach serve stderr: %q", out)
+	}
+	if !regexp.MustCompile(`time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?-07:00 level=WARN msg="simulated unsupported flock warning"`).MatchString(out) {
+		t.Errorf("default slog warning missing configured America/Phoenix (-07:00) timestamp: %q", out)
+	}
+}
+
+// TestMigrateStoreFileRetriesOnErrStoreChanged verifies bounded retry behavior
+// when another writer replaces the store concurrently: startup continues only
+// when re-checking confirms the current store is safe, readable and migrated,
+// and never hides invalid, insecure, symlinked or still-unmigrated stores.
+func TestMigrateStoreFileRetriesOnErrStoreChanged(t *testing.T) {
+	writeValidMigrated := func(t *testing.T, dir string) string {
+		t.Helper()
+		p := filepath.Join(dir, "auth.json")
+		doc, err := authstore.NewSeedDocument("admin", secret.New(fastTestHash(t, "retry-pass")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := authstore.SaveFile(p, doc, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("retries and succeeds when concurrent migration completes", func(t *testing.T) {
+		dir := t.TempDir()
+		storePath := writeValidMigrated(t, dir)
+
+		calls := 0
+		origMigrate := migrateAuthStore
+		t.Cleanup(func() { migrateAuthStore = origMigrate })
+		migrateAuthStore = func(path string, now time.Time) (string, bool, error) {
+			calls++
+			if calls < 3 {
+				return "", false, authstore.ErrStoreChanged
+			}
+			return origMigrate(path, now)
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(newLogHandler(&buf, nil))
+		if !migrateStoreFile(logger, storePath) {
+			t.Fatalf("migrateStoreFile returned false, want true; log=%q", buf.String())
+		}
+		if calls != 3 {
+			t.Errorf("migrate attempts = %d, want 3", calls)
+		}
+	})
+
+	t.Run("exhausted retries continue when current store is safe and migrated", func(t *testing.T) {
+		dir := t.TempDir()
+		storePath := writeValidMigrated(t, dir)
+
+		calls := 0
+		origMigrate := migrateAuthStore
+		t.Cleanup(func() { migrateAuthStore = origMigrate })
+		migrateAuthStore = func(_ string, _ time.Time) (string, bool, error) {
+			calls++
+			return "", false, authstore.ErrStoreChanged
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(newLogHandler(&buf, nil))
+		if !migrateStoreFile(logger, storePath) {
+			t.Fatalf("migrateStoreFile returned false for safe migrated store; log=%q", buf.String())
+		}
+		if calls != maxMigrateRetries {
+			t.Errorf("migrate attempts = %d, want %d", calls, maxMigrateRetries)
+		}
+		if !strings.Contains(buf.String(), "current store is already migrated") {
+			t.Errorf("expected concurrent-migration warning in log, got %q", buf.String())
+		}
+	})
+
+	t.Run("exhausted retries fail when store is still unmigrated", func(t *testing.T) {
+		dir := t.TempDir()
+		storePath := filepath.Join(dir, "auth.json")
+		legacy := []byte(`{"version":1,"users":[{"username":"admin","password":{"algo":"argon2id","hash":"` + fastTestHash(t, "legacy") + `"}}]}`)
+		if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		origMigrate := migrateAuthStore
+		t.Cleanup(func() { migrateAuthStore = origMigrate })
+		migrateAuthStore = func(_ string, _ time.Time) (string, bool, error) {
+			return "", false, authstore.ErrStoreChanged
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(newLogHandler(&buf, nil))
+		if migrateStoreFile(logger, storePath) {
+			t.Fatalf("migrateStoreFile returned true for unmigrated store; log=%q", buf.String())
+		}
+	})
+
+	t.Run("exhausted retries never hide invalid store", func(t *testing.T) {
+		dir := t.TempDir()
+		storePath := filepath.Join(dir, "auth.json")
+		if err := os.WriteFile(storePath, []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		origMigrate := migrateAuthStore
+		t.Cleanup(func() { migrateAuthStore = origMigrate })
+		migrateAuthStore = func(_ string, _ time.Time) (string, bool, error) {
+			return "", false, authstore.ErrStoreChanged
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(newLogHandler(&buf, nil))
+		if migrateStoreFile(logger, storePath) {
+			t.Fatalf("migrateStoreFile hid invalid store; log=%q", buf.String())
+		}
+	})
+
+	t.Run("exhausted retries never hide insecure store permissions", func(t *testing.T) {
+		dir := t.TempDir()
+		storePath := writeValidMigrated(t, dir)
+		if err := os.Chmod(storePath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		origMigrate := migrateAuthStore
+		t.Cleanup(func() { migrateAuthStore = origMigrate })
+		migrateAuthStore = func(_ string, _ time.Time) (string, bool, error) {
+			return "", false, authstore.ErrStoreChanged
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(newLogHandler(&buf, nil))
+		if migrateStoreFile(logger, storePath) {
+			t.Fatalf("migrateStoreFile hid insecure 0644 store; log=%q", buf.String())
+		}
+		if !strings.Contains(buf.String(), "insecure permissions") {
+			t.Errorf("expected insecure permissions error in log, got %q", buf.String())
+		}
+	})
+
+	t.Run("exhausted retries never hide symlinked store", func(t *testing.T) {
+		dir := t.TempDir()
+		realPath := writeValidMigrated(t, dir)
+		linkPath := filepath.Join(dir, "auth-link.json")
+		if err := os.Symlink(realPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+
+		origMigrate := migrateAuthStore
+		t.Cleanup(func() { migrateAuthStore = origMigrate })
+		migrateAuthStore = func(_ string, _ time.Time) (string, bool, error) {
+			return "", false, authstore.ErrStoreChanged
+		}
+
+		var buf bytes.Buffer
+		logger := slog.New(newLogHandler(&buf, nil))
+		if migrateStoreFile(logger, linkPath) {
+			t.Fatalf("migrateStoreFile hid symlinked store; log=%q", buf.String())
+		}
+		if !strings.Contains(buf.String(), "symlink") {
+			t.Errorf("expected symlink refusal error in log, got %q", buf.String())
+		}
+	})
+}
+
+type onFirstReadReader struct {
+	onRead func()
+	r      io.Reader
+	ran    bool
+}
+
+func (h *onFirstReadReader) Read(p []byte) (int, error) {
+	if !h.ran {
+		h.ran = true
+		if h.onRead != nil {
+			h.onRead()
+		}
+	}
+	return h.r.Read(p)
+}
+
+// TestAdminResetPasswordRefusesConcurrentStoreChange verifies that admin
+// commands refuse to overwrite store modifications or creations made after the
+// command originally read the store (for example while reset-password waits on
+// stdin).
+func TestAdminResetPasswordRefusesConcurrentStoreChange(t *testing.T) {
+	origHasher := adminHashPassword
+	adminHashPassword = func(pw string) (string, error) { return fastTestHash(t, pw), nil }
+	t.Cleanup(func() { adminHashPassword = origHasher })
+
+	t.Run("refuses concurrent modification during stdin", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "kuma.key"), []byte("uk2_admin_race_key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		storePath := filepath.Join(dir, "auth.json")
+		initialDoc, err := authstore.NewSeedDocument("ops", secret.New(fastTestHash(t, "old-ops-pass")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := authstore.SaveFile(storePath, initialDoc, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(dir, "config.json")
+		cfgJSON := `{
+			"listen_addr": "127.0.0.1:8080",
+			"auth": {"mode": "password", "username": "ops", "store_file": "auth.json"},
+			"instances": [{"name": "k1", "url": "https://kuma.example.com", "api_key_file": "kuma.key"}]
+		}`
+		if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// While reset-password is waiting for stdin, another writer updates ops's timezone.
+		stdin := &onFirstReadReader{
+			r: strings.NewReader("ConcurrentResetPass123!\n"),
+			onRead: func() {
+				otherDoc, err := authstore.LoadFile(storePath)
+				if err != nil {
+					t.Errorf("concurrent LoadFile: %v", err)
+					return
+				}
+				if err := otherDoc.SetUserTimezone("ops", "Europe/Berlin"); err != nil {
+					t.Errorf("concurrent SetUserTimezone: %v", err)
+					return
+				}
+				if _, err := authstore.SaveFile(storePath, otherDoc, time.Now().Add(time.Second)); err != nil {
+					t.Errorf("concurrent SaveFile: %v", err)
+				}
+			},
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"admin", "reset-password", "--user", "ops", "-config", cfgPath}, stdin, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("reset-password exit=%d, want 1; stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), authstore.ErrStoreChanged.Error()) {
+			t.Errorf("stderr missing ErrStoreChanged message: %q", stderr.String())
+		}
+
+		// Concurrent timezone update and original password must both remain intact.
+		diskDoc, err := authstore.LoadFile(storePath)
+		if err != nil {
+			t.Fatalf("LoadFile after refused reset: %v", err)
+		}
+		if got, _ := diskDoc.UserTimezone("ops"); got != "Europe/Berlin" {
+			t.Errorf("concurrent timezone change overwritten: got %q, want Europe/Berlin", got)
+		}
+		if ok, err := diskDoc.VerifyCredentials("ops", "old-ops-pass"); err != nil || !ok {
+			t.Errorf("original password unexpectedly overwritten: ok=%v err=%v", ok, err)
+		}
+		if ok, _ := diskDoc.VerifyCredentials("ops", "ConcurrentResetPass123!"); ok {
+			t.Error("aborted reset password should not have been written")
+		}
+	})
+
+	t.Run("refuses concurrent creation during stdin", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "kuma.key"), []byte("uk2_admin_create_race_key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "password.hash"), []byte(fastTestHash(t, "seed-pass")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		storePath := filepath.Join(dir, "auth.json")
+		cfgPath := filepath.Join(dir, "config.json")
+		cfgJSON := `{
+			"listen_addr": "127.0.0.1:8080",
+			"auth": {"mode": "password", "username": "admin", "store_file": "auth.json", "password_hash_file": "password.hash"},
+			"instances": [{"name": "k1", "url": "https://kuma.example.com", "api_key_file": "kuma.key"}]
+		}`
+		if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Store did not exist when reset-password started, then appears during stdin.
+		stdin := &onFirstReadReader{
+			r: strings.NewReader("AbortedSeedReset123!\n"),
+			onRead: func() {
+				createdDoc, err := authstore.NewSeedDocument("admin", secret.New(fastTestHash(t, "concurrent-seed-pass")))
+				if err != nil {
+					t.Errorf("NewSeedDocument: %v", err)
+					return
+				}
+				if err := createdDoc.SetUserTimezone("admin", "Asia/Tokyo"); err != nil {
+					t.Errorf("SetUserTimezone: %v", err)
+					return
+				}
+				if _, err := authstore.SaveFile(storePath, createdDoc, time.Now()); err != nil {
+					t.Errorf("SaveFile: %v", err)
+				}
+			},
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"admin", "reset-password", "--user", "admin", "-config", cfgPath}, stdin, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("reset-password exit=%d, want 1; stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), authstore.ErrStoreChanged.Error()) {
+			t.Errorf("stderr missing ErrStoreChanged message: %q", stderr.String())
+		}
+		diskDoc, err := authstore.LoadFile(storePath)
+		if err != nil {
+			t.Fatalf("LoadFile: %v", err)
+		}
+		if got, _ := diskDoc.UserTimezone("admin"); got != "Asia/Tokyo" {
+			t.Errorf("concurrently created store overwritten: got %q, want Asia/Tokyo", got)
+		}
+	})
 }
