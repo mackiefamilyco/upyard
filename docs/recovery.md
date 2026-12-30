@@ -10,13 +10,36 @@ Every recovery command — success or failure — is appended to the **audit log
 
 If the first password prompt was interrupted before initialization, repeat the interactive [quick start](install.md#local-docker-quick-start). For a forgotten password on an initialized volume, back up the volume privately and run the following with the same image and volume.
 
+Stop the server, run **one** recovery command from the blocks below, then start it again. Each block is self-contained, so copy only one.
+
+Forgotten password (type and confirm the new password at the prompt):
+
 ```bash
+IMAGE="$(docker inspect --format '{{.Image}}' upyard)"
 docker stop upyard
-docker run --rm -it --read-only --cap-drop ALL --security-opt no-new-privileges -v upyard-data:/quickstart "$(docker inspect --format "{{.Image}}" upyard)" admin reset-password --quick-start --user admin
+docker run --rm -it --read-only --cap-drop ALL --security-opt no-new-privileges -v upyard-data:/quickstart "$IMAGE" admin reset-password --quick-start --user admin
 docker start upyard
 ```
 
-For a **lost passkey**, replace `reset-password` with `remove-passkeys` in the stopped-volume sequence above. For **lost 2FA** with no remaining recovery codes, substitute `disable-2fa`. These commands remove all passkeys or clear TOTP and its recovery codes respectively. They back up the existing store before rewriting. Re-enroll through Account immediately after signing in.
+Lost passkey (no prompt; `-it` not needed):
+
+```bash
+IMAGE="$(docker inspect --format '{{.Image}}' upyard)"
+docker stop upyard
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -v upyard-data:/quickstart "$IMAGE" admin remove-passkeys --quick-start --user admin
+docker start upyard
+```
+
+Lost 2FA device and no remaining recovery codes (no prompt; `-it` not needed):
+
+```bash
+IMAGE="$(docker inspect --format '{{.Image}}' upyard)"
+docker stop upyard
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -v upyard-data:/quickstart "$IMAGE" admin disable-2fa --quick-start --user admin
+docker start upyard
+```
+
+`remove-passkeys` removes all passkeys; `disable-2fa` clears TOTP and its recovery codes. Both back up the existing store before rewriting. `--quick-start` works with all three `admin` commands and conflicts with `-config` and `UPYARD_CONFIG`. Re-enroll through Account immediately after signing in. The same blocks, plus scripted use, are in [Password reset](manual/password-reset.md#quick-start-volumes).
 
 For a password reset, enter and confirm the temporary password on stdin. Recovery requires exclusive access, preserves the store key and second factors, and forces a password change at next login. Stopping the server clears in-memory sessions.
 
@@ -72,21 +95,17 @@ For non-interactive automation (for example, piping from a password manager — 
 
 ### Docker or Compose
 
-In the official distroless image, the Upyard binary is located at `/usr/local/bin/upyard`, runs as `nonroot` (UID `65532`, GID `65532`), and the Compose example sets `UPYARD_CONFIG=/etc/upyard/config.json`. The image leaves it unset. The following commands assume the environment variable is configured.
+In the official distroless image, the Upyard binary is located at `/usr/local/bin/upyard`, runs as `nonroot` (UID `65532`, GID `65532`), and the Compose example sets `UPYARD_CONFIG=/etc/upyard/config.json`. The image itself leaves it unset, so the commands below pass `-config /etc/upyard/config.json` explicitly, which works with or without the variable. Standalone commands assume the container is named `upyard`; Compose commands assume a service named `upyard`. For scripted resets use `docker exec -i` (no `-t`) or `docker compose exec -T` and redirect the password from a private file. For the wizard-generated layout, where `./config` is mounted read-only, the auth store must first be moved to a writable directory; see [Password reset](manual/password-reset.md#wizard-generated-layout-read-only-config-mount).
+
+Standalone container:
 
 ```bash
-# Standalone container
-docker exec -it upyard /usr/local/bin/upyard admin reset-password --user admin
-# Or from the Compose project directory
-docker compose exec upyard /usr/local/bin/upyard admin reset-password --user admin
+docker exec -it upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json
 ```
 
-To pass an explicit config path inside the container:
+Compose project directory:
 
 ```bash
-# Standalone container
-docker exec -it upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json
-# Or from the Compose project directory
 docker compose exec upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json
 ```
 
@@ -111,11 +130,16 @@ If you lose your security key or device passkey, remove all registered passkeys 
 
 ### Docker or Compose
 
+Standalone container:
+
 ```bash
-# Standalone container
-docker exec -it upyard /usr/local/bin/upyard admin remove-passkeys --user admin
-# Or from the Compose project directory
-docker compose exec upyard /usr/local/bin/upyard admin remove-passkeys --user admin
+docker exec -it upyard /usr/local/bin/upyard admin remove-passkeys --user admin -config /etc/upyard/config.json
+```
+
+Compose project directory:
+
+```bash
+docker compose exec upyard /usr/local/bin/upyard admin remove-passkeys --user admin -config /etc/upyard/config.json
 ```
 
 ### After Removing Passkeys
@@ -146,11 +170,16 @@ If you also lost your recovery codes, an operator with local shell or container 
 
 #### Docker or Compose
 
+Standalone container:
+
 ```bash
-# Standalone container
-docker exec -it upyard /usr/local/bin/upyard admin disable-2fa --user admin
-# Or from the Compose project directory
-docker compose exec upyard /usr/local/bin/upyard admin disable-2fa --user admin
+docker exec -it upyard /usr/local/bin/upyard admin disable-2fa --user admin -config /etc/upyard/config.json
+```
+
+Compose project directory:
+
+```bash
+docker compose exec upyard /usr/local/bin/upyard admin disable-2fa --user admin -config /etc/upyard/config.json
 ```
 
 #### After Disabling 2FA

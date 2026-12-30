@@ -12,6 +12,19 @@ sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 !!! tip "Pick a dedicated directory"
     Without `-config` (and without `UPYARD_CONFIG`), the wizard targets `./config.json` in the current directory — often your home or project directory, which the safety checks refuse to treat as private. Point it at its own directory instead, e.g. `upyard init -config ./upyard-data/config.json`; a missing directory is created with mode `0700`.
 
+## In Docker
+
+The image's entrypoint is `upyard`, so `init` is passed as the container command. The wizard only writes into a real directory owned by `65532:65532` with mode `0700`; the first `docker run` below prepares `./config` that way (it refuses a symlinked `config` and never changes anything recursively). Run both commands from an empty deployment directory:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
+```
+
+Replace `<DIGEST>` with the digest from the release notes. Keep `-it`: the hidden API-key and password prompts need a terminal (`-t`). Answer `0.0.0.0:8080` for the listen address so the published port works. The files land in `./config` on the host; mount that directory at `/etc/upyard` for `serve` (see [Installation](installation.md#running-the-wizard-inside-the-container)). That mount is read-only in the Compose example, so the auth store in this layout cannot be rewritten by recovery commands or by the running server (password changes, passkey and TOTP enrollment); move it to `./data` first as described in [Password reset](password-reset.md#wizard-generated-layout-read-only-config-mount).
+
 ## What it asks
 
 In prompt order:
@@ -73,5 +86,34 @@ EOF
 ```
 
 The blank line is the default `file` key mode; the three blank answers after the key are the empty `link_url`, empty CA file, and skipped pin. A rejected answer aborts the run (after printing the validation error), so scripted input stays deterministic — keep answers in exact prompt order.
+
+### Scripted in Docker
+
+Use `-i` without `-t`: stdin must stay open for the piped answers, and with no terminal attached the wizard reads one line per answer. Prepare `./config` exactly as above, then:
+
+```bash
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm -i --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json <<'EOF'
+0.0.0.0:8080
+yes
+no
+Demo
+https://kuma.example.com
+
+kuma-api-key-from-your-secret-manager
+
+
+
+no
+no
+admin
+admin-password-from-your-secret-manager
+admin-password-from-your-secret-manager
+EOF
+```
+
+The answers and their order are identical to the plain-binary example above. For scripted recovery in a running container, use `docker exec -i` (without `-t`) or `docker compose exec -T` and redirect the new password from a private file, for example `docker exec -i upyard /usr/local/bin/upyard admin reset-password --user admin -config /etc/upyard/config.json < /path/to/new-password.tmp`; for one-off recovery containers whose config uses `api_key_env`, forward each variable with `-e NAME` (see [Password reset](password-reset.md#wizard-generated-layout-read-only-config-mount)). This container needs network access to reach Uptime Kuma for the closing check, so do not add `--network none` to it (only the directory-prep command uses it).
 
 To keep the audit log across restarts, add `"audit": {"file": "/var/lib/upyard/audit.log"}` (on a `0700` directory owned by the service user) to the generated config before starting `serve`.

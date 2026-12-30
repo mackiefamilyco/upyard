@@ -42,7 +42,7 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
 ```
 
-Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `auth.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted directory and never overwrites existing files. See [First-run wizard](init-wizard.md).
+Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `auth.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted directory and never overwrites existing files. For a scripted run use `-i` instead of `-it` and pipe the answers; see [First-run wizard](init-wizard.md#scripted-in-docker). Because the wizard's directory is mounted read-only at `/etc/upyard` for `serve`, the auth store there can be neither recovered nor updated (forced password change, passkeys, TOTP) by the running server. Move `auth.json` to the writable `./data` mount once, as described in [Password reset](password-reset.md#wizard-generated-layout-read-only-config-mount).
 
 ### Quick start without a config file
 

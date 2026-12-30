@@ -144,6 +144,8 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
 ```
 
+For a scripted run use `-i` without `-t` and pipe the answers (see [Scripted in Docker](docs/manual/init-wizard.md#scripted-in-docker)). Recovery commands (`admin reset-password`, `remove-passkeys`, `disable-2fa`) for Docker, Compose and quick-start volumes, including `--quick-start` for all three, are in [Password reset](docs/manual/password-reset.md). Because this layout mounts `./config` read-only, move `auth.json` to the writable `./data` mount (documented there) before relying on in-place recovery, password changes or passkey/TOTP enrollment.
+
 Then mount the same directory read-only at `/etc/upyard` for `serve` (the generated config references its sibling files relatively):
 
 ```yaml

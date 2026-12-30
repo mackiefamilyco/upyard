@@ -143,7 +143,7 @@ docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt
   -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
 ```
 
-Keep `-it` on that command: the wizard reads the Uptime Kuma API key and the admin password as hidden input, which needs a terminal (`-t`), and piping scripted answers on stdin needs `-i` (see the [README quick start](https://github.com/mackiefamilyco/upyard/blob/main/README.md#option-1-plain-binary) for a complete piped example).
+Keep `-it` on that command for interactive use: the wizard reads the Uptime Kuma API key and the admin password as hidden input, which needs a terminal (`-t`). For scripted runs use `-i` without `-t` and pipe the answers on stdin; see [Scripted in Docker](manual/init-wizard.md#scripted-in-docker) for a complete example.
 
 This concise subset of `deploy/compose.example.yml` mounts directories for first-time setup. Save it as `compose.yml` in a new deployment directory and run the commands there. **Replace `<DIGEST>`** with the 64 hexadecimal characters of the signed index digest from the v0.1.0 release notes or [build from source](#build-from-source).
 
