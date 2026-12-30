@@ -95,7 +95,7 @@ For non-interactive automation (for example, piping from a password manager — 
 
 ### Docker or Compose
 
-In the official distroless image, the Upyard binary is located at `/usr/local/bin/upyard`, runs as `nonroot` (UID `65532`, GID `65532`), and the Compose example sets `UPYARD_CONFIG=/etc/upyard/config.json`. The image itself leaves it unset, so the commands below pass `-config /etc/upyard/config.json` explicitly, which works with or without the variable. Standalone commands assume the container is named `upyard`; Compose commands assume a service named `upyard`. For scripted resets use `docker exec -i` (no `-t`) or `docker compose exec -T` and redirect the password from a private file. For the wizard-generated layout, where `./config` is mounted read-only, the auth store must first be moved to a writable directory; see [Password reset](manual/password-reset.md#wizard-generated-layout-read-only-config-mount).
+In the official distroless image, the Upyard binary is located at `/usr/local/bin/upyard`, runs as `nonroot` (UID `65532`, GID `65532`), and the Compose example sets `UPYARD_CONFIG=/etc/upyard/config.json`. The image itself leaves it unset, so the commands below pass `-config /etc/upyard/config.json` explicitly, which works with or without the variable. Standalone commands assume the container is named `upyard`; Compose commands assume a service named `upyard`. For scripted resets use `docker exec -i` (no `-t`) or `docker compose exec -T` and redirect the password from a private file. Wizard-generated Docker setups created with `-data-dir /var/lib/upyard` already keep the auth store on the writable `./data` mount; only pre-release wizard layouts, where `./config` is mounted read-only with the store inside it, need the store moved to a writable directory first — see [Password reset](manual/password-reset.md#wizard-generated-layouts).
 
 Standalone container:
 
@@ -113,7 +113,7 @@ docker compose exec upyard /usr/local/bin/upyard admin reset-password --user adm
 
 Because atomic replacement (`temp file + backup + rename`) writes in the parent directory of the credential file:
 
-- **Writable auth directory (supports `docker exec` in-place resets):** Mount a dedicated host directory (for example `./auth:/var/lib/upyard/auth` with mode `0700` owned by `65532:65532`) and set `"store_file": "/var/lib/upyard/auth/auth.json"` in `config.json`. Keep the container root filesystem `read_only: true`.
+- **Writable auth directory (supports `docker exec` in-place resets):** Mount a dedicated host directory (for example `./data:/var/lib/upyard` with mode `0700` owned by `65532:65532`) and set `"store_file": "/var/lib/upyard/auth.json"` in `config.json`. Keep the container root filesystem `read_only: true`. `upyard init -data-dir /var/lib/upyard` generates exactly this layout.
 - **Read-only legacy hash file** — [Rotate a Compose secret](install.md#rotate-a-compose-secret) to back up and replace the hash as UID 65532. Recreating the service picks up the new inode for single-file bind mounts.
 
 ---

@@ -123,20 +123,15 @@ Full details are in the [operator recovery guide](../recovery.md).
 
 ## Container mount requirements
 
-In-place resets need to write the backup and temporary file in the credential file's directory. Mount a dedicated writable directory for the auth store (for example `./data:/var/lib/upyard` with `store_file` under it, mode `0700`, owned by `65532:65532`) and keep the container filesystem `read_only: true`. The wizard-generated layout does not meet this until you [move the store](#wizard-generated-layout-read-only-config-mount). For a read-only single-file hash mount, rotate the secret file instead — see [Rotate a Compose secret](../install.md#rotate-a-compose-secret).
+In-place resets need to write the backup and temporary file in the credential file's directory. Mount a dedicated writable directory for the auth store (for example `./data:/var/lib/upyard` with `store_file` under it, mode `0700`, owned by `65532:65532`) and keep the container filesystem `read_only: true`. New wizard-generated Docker setups meet this automatically when you pass `-data-dir /var/lib/upyard` to `upyard init` (see [First-run wizard](init-wizard.md#in-docker)). For a read-only single-file hash mount, rotate the secret file instead — see [Rotate a Compose secret](../install.md#rotate-a-compose-secret).
 
-## Wizard-generated layout (read-only config mount)
+## Wizard-generated layouts
 
-`upyard init` puts `auth.json` next to `config.json` (`"store_file": "auth.json"`, `"store_key_file": "store.key"`, both resolved relative to the config file's directory), and the Compose snippet mounts that directory read-only at `/etc/upyard`. A read-only store breaks more than recovery:
+New wizard-generated Docker setups need no changes: with `-data-dir /var/lib/upyard` the wizard writes `auth.json` into the writable `./data` mount, sets `"store_file": "/var/lib/upyard/auth.json"` in `config.json`, and keeps `store.key` plus the API key files in the read-only config directory, so recovery commands and the running server (forced password change, passkeys, TOTP, recovery codes, per-user time zones) can save. Recovery then works with the plain `docker compose exec` commands above.
 
-- `docker exec` / `docker compose exec` recovery commands cannot write the backup and the new store, and fail.
-- The running server also writes the auth store (temporary file and backup in the same directory, then an atomic rename). With a read-only mount it cannot save the forced password change at `/change-password`, a new passkey, TOTP enrollment or its recovery codes, or per-user settings such as the time zone.
+### Pre-release wizard layouts (auth store inside the read-only config mount)
 
-So a one-off writable reset alone is not enough: the user would be forced to change the password and then be unable to save it. Pick one of the two procedures below. Run the commands from the Compose project directory (where `compose.yml`, `config/` and `data/` live) as a user who can run Docker.
-
-### Recommended: move the auth store to a writable `./data`
-
-Do this once. It keeps `config.json`, `store.key` and the API-key files read-only and puts only the auth store in the directory the compose file already mounts as `./data:/var/lib/upyard`. Afterwards every recovery command works with plain `docker compose exec`, and the password change and re-enrollment after a reset succeed.
+Setup directories created by pre-release builds predate `-data-dir`: their `config.json` holds `"store_file": "auth.json"` with the store inside the read-only `./config` mount, which breaks recovery commands and every server-side store write. Fix it once by moving the store to the writable `./data` mount; keep `config.json`, `store.key` and the API-key files read-only. Run the commands from the Compose project directory (where `compose.yml`, `config/` and `data/` live) as a user who can run Docker.
 
 The helper container is the same pinned Alpine used for [directory preparation](../install.md#configured-deployment). It backs up `config.json`, keeps the old store as `config/auth.json.pre-move`, and refuses to run a second time (the check for the old `store_file` value fails once the move is done), so nothing is overwritten.
 
@@ -173,7 +168,7 @@ Then recover as usual with [the commands above](#reset-a-forgotten-password) (`d
 
 To undo, stop the service, restore `config/config.json.bak` as `config.json` and `config/auth.json.pre-move` as `auth.json` (copy a newer `data/auth.json` over it if you want to keep later changes), then start the service.
 
-### Alternative: temporary writable config mount
+### Alternative: temporary writable config mount (pre-release layouts only)
 
 If you prefer not to change the layout, restart the server with the config directory writable only for the recovery window. Save this next to `compose.yml` as `compose.writable.yml`; Compose replaces the volume with the same `/etc/upyard` target, so only that mount changes:
 
@@ -195,22 +190,7 @@ docker compose up -d upyard
 rm compose.writable.yml
 ```
 
-Later passkey or TOTP enrollment, per-user settings and password changes need the same write access, so the permanent move above is the one that keeps the deployment fully usable.
-
-### One-off reset while the server keeps running
-
-You can also run the reset itself in a separate container with the directory mounted writable. The running server reloads the store, but with `./config` still read-only it cannot save the forced password change, so follow it with the temporary writable restart above (or use the recommended move). Set `IMAGE` to the image your service uses:
-
-```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
-docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
-  -v "$PWD/config:/etc/upyard" "$IMAGE" admin reset-password --user admin -config /etc/upyard/config.json
-```
-
-Replace `reset-password` with `remove-passkeys` or `disable-2fa` for the other two (those need no terminal, so drop `-it`; for a scripted password use `-i` without `-t` and redirect from a private file). Two details of this container:
-
-- The command loads the full config, so any secret the config reads from an environment variable (for example `api_key_env` on an instance) must be present in this container or the load fails. Forward each name from your shell without putting the value on the command line, for example `-e KUMA_API_KEY` (use the names from your `config.json` and Compose `environment:`). Files under `/run/secrets` referenced by `api_key_file` need the matching `-v "$PWD/secrets:/run/secrets:ro"`.
-- If you configured `audit.file` under `/var/lib/upyard`, also mount `-v "$PWD/data:/var/lib/upyard"` so the event can be written.
+Later passkey or TOTP enrollment, per-user settings and password changes need the same write access, so the permanent move above is the one that keeps the deployment fully usable. You can also run a single recovery in a throwaway container with `-v "$PWD/config:/etc/upyard"` mounted writable (plus `-e NAME` for each `api_key_env` variable your config reads, `-v "$PWD/secrets:/run/secrets:ro"` for `api_key_file` secrets, and `-v "$PWD/data:/var/lib/upyard"` when `audit.file` lives there) — the running server reloads the store, but it still cannot save the forced password change while `./config` stays read-only, so treat that as an emergency step only.
 
 ## Auditing
 

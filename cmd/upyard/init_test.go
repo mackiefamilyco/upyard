@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/authstore"
@@ -66,7 +68,7 @@ func TestInitWizardWritesValidConfig(t *testing.T) {
 	path := filepath.Join(dir, "config.json")
 	var out bytes.Buffer
 
-	if err := setup(path, strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
+	if err := setup(path, "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
 		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
 	}
 
@@ -134,7 +136,7 @@ func TestInitCreatesPrivateDataDir(t *testing.T) {
 	nested := filepath.Join(dir, "fresh", "upyard")
 	var out bytes.Buffer
 
-	if err := setup(filepath.Join(nested, "config.json"), strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
+	if err := setup(filepath.Join(nested, "config.json"), "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
 		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
 	}
 	info, err := os.Stat(nested)
@@ -154,7 +156,7 @@ func TestInitPreservesExistingSafeDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
 		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
 	}
 	data, err := os.ReadFile(keep)
@@ -234,7 +236,7 @@ func TestInitRefusesUnsafeDataDir(t *testing.T) {
 			base := t.TempDir()
 			p := tc.prepare(t, base)
 			var out bytes.Buffer
-			if err := setup(p.configPath, strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
+			if err := setup(p.configPath, "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
 				t.Fatalf("setup succeeded against unsafe data directory\noutput:\n%s", out.String())
 			}
 			// Nothing may be created anywhere near the refusal: neither the
@@ -257,7 +259,7 @@ func TestInitRefusesToOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
 		t.Fatal("expected refusal with existing config.json")
 	}
 
@@ -268,7 +270,7 @@ func TestInitRefusesToOverwrite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
 		t.Fatal("expected refusal with existing auth.json")
 	}
 
@@ -279,7 +281,7 @@ func TestInitRefusesToOverwrite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "store.key"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
 		t.Fatal("expected refusal with existing store.key")
 	}
 }
@@ -300,7 +302,7 @@ https://kuma.example.com
 env
 UNSET_KUMA_KEY_VAR_WIZARD
 `
-	if err := setup(path, strings.NewReader(answers), &out); err == nil {
+	if err := setup(path, "", strings.NewReader(answers), &out); err == nil {
 		t.Fatal("expected failure for unset api key env var")
 	}
 	entries, err := os.ReadDir(dir)
@@ -338,7 +340,7 @@ admin
 wizard-pw-1
 wizard-pw-1
 `
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(answers), &out); err == nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(answers), &out); err == nil {
 		t.Fatal("expected failure for missing ca_file")
 	}
 	entries, err := os.ReadDir(dir)
@@ -359,7 +361,7 @@ func TestInitPasswordMismatchAborts(t *testing.T) {
 	dir := secureDir(t)
 	var out bytes.Buffer
 	answers := strings.Replace(wizardAnswersOneHTTPSInstance, "wizard-pw-1\nwizard-pw-1\n", "wizard-pw-1\nwizard-pw-2\n", 1)
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(answers), &out); err == nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(answers), &out); err == nil {
 		t.Fatal("expected failure for mismatched passwords")
 	}
 }
@@ -395,7 +397,7 @@ ops-user
 wizard-pw-1
 wizard-pw-1
 `
-	if err := setup(filepath.Join(dir, "config.json"), strings.NewReader(answers), &out); err != nil {
+	if err := setup(filepath.Join(dir, "config.json"), "", strings.NewReader(answers), &out); err != nil {
 		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
 	}
 	cfg, err := config.LoadFile(filepath.Join(dir, "config.json"))
@@ -491,5 +493,328 @@ func TestInitUsageError(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "Usage:") {
 		t.Errorf("expected usage on stderr, got %q", stderr.String())
+	}
+}
+
+// TestInitWizardDockerDataDir covers the documented hardened Docker layout:
+// with -data-dir the auth store is written into the writable data mount and
+// referenced by absolute path, while store.key and the API key files stay in
+// the read-only config directory (relative store_key_file still resolves
+// next to config.json).
+func TestInitWizardDockerDataDir(t *testing.T) {
+	fastInitHash(t)
+	dir := secureDir(t)
+	dataDir := secureDir(t)
+	path := filepath.Join(dir, "config.json")
+	storePath := filepath.Join(dataDir, "auth.json")
+	var out bytes.Buffer
+
+	if err := setup(path, dataDir, strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
+		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
+	}
+
+	// The generated config passes the same loader used at startup.
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatalf("generated config does not load: %v", err)
+	}
+	if cfg.Auth.StoreFile != storePath {
+		t.Errorf("auth.store_file = %q, want absolute data-dir path %q", cfg.Auth.StoreFile, storePath)
+	}
+	if !filepath.IsAbs(cfg.Auth.StoreFile) {
+		t.Errorf("auth.store_file %q is not absolute", cfg.Auth.StoreFile)
+	}
+	if cfg.Auth.StoreKeyFile != filepath.Join(dir, "store.key") {
+		t.Errorf("auth.store_key_file = %q, want it to stay next to the config", cfg.Auth.StoreKeyFile)
+	}
+
+	// The auth store lives only in the writable data directory...
+	doc, err := authstore.LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("auth store does not load from data dir: %v", err)
+	}
+	ok, err := doc.VerifyCredentials("admin", "wizard-pw-1")
+	if err != nil || !ok {
+		t.Fatalf("admin password does not verify against generated store: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "auth.json")); !os.IsNotExist(err) {
+		t.Error("auth store must not be written next to the config when -data-dir is set")
+	}
+
+	// ...and it is writable there, as the server needs it to be for password
+	// changes, passkeys, TOTP, recovery codes and time zones.
+	if _, err := authstore.SaveFile(storePath, doc, time.Now()); err != nil {
+		t.Fatalf("auth store is not writable in the data dir: %v", err)
+	}
+
+	// Every file is mode 0600 and owned by the running user (UID 65532 in the
+	// container wizard): the read-only config mount stays fully readable.
+	for _, p := range []string{path, storePath, filepath.Join(dir, "store.key"), filepath.Join(dir, "kuma-1.key")} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("%s missing: %v", p, err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s perm = %04o, want 0600", p, info.Mode().Perm())
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Geteuid()) {
+			t.Errorf("%s is not owned by the running user (uid %d)", p, os.Geteuid())
+		}
+	}
+	for _, leaked := range []string{"s3cret-kuma-key", "wizard-pw-1"} {
+		if strings.Contains(out.String(), leaked) {
+			t.Errorf("wizard output echoed secret %q", leaked)
+		}
+	}
+}
+
+// TestInitDefaultLayoutUnchanged proves that without -data-dir the wizard
+// output is the same layout as before: relative store_file, auth store next
+// to the config.
+func TestInitDefaultLayoutUnchanged(t *testing.T) {
+	fastInitHash(t)
+	dir := secureDir(t)
+	path := filepath.Join(dir, "config.json")
+	var out bytes.Buffer
+
+	if err := setup(path, "", strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
+		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"store_file": "auth.json"`) {
+		t.Errorf("default layout must keep the relative store_file:\n%s", raw)
+	}
+	if strings.Contains(string(raw), dir) {
+		t.Errorf("default layout must not embed absolute paths:\n%s", raw)
+	}
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatalf("generated config does not load: %v", err)
+	}
+	if cfg.Auth.StoreFile != filepath.Join(dir, "auth.json") {
+		t.Errorf("auth.store_file = %q, want it next to the config", cfg.Auth.StoreFile)
+	}
+}
+
+func TestInitRefusesExistingDataDirAuthStore(t *testing.T) {
+	fastInitHash(t)
+	dir := secureDir(t)
+	dataDir := secureDir(t)
+	if err := os.WriteFile(filepath.Join(dataDir, "auth.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := setup(filepath.Join(dir, "config.json"), dataDir, strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
+		t.Fatal("expected refusal with existing auth store in the data directory")
+	}
+	if strings.Contains(out.String(), "s3cret-kuma-key") {
+		t.Error("wizard output echoed the API key despite refusing to run")
+	}
+	// The existing store is untouched and nothing was written anywhere.
+	if data, err := os.ReadFile(filepath.Join(dataDir, "auth.json")); err != nil || string(data) != "{}" {
+		t.Errorf("existing auth store changed: data=%q err=%v", data, err)
+	}
+	for _, p := range []string{filepath.Join(dir, "config.json"), filepath.Join(dir, "store.key"), filepath.Join(dir, "kuma-1.key")} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s was created despite refusal (err=%v)", p, err)
+		}
+	}
+}
+
+// TestInitRefusesUnsafeDataDirMount applies the same private-directory rules
+// to the -data-dir mount as to the config directory.
+func TestInitRefusesUnsafeDataDirMount(t *testing.T) {
+	fastInitHash(t)
+	cases := []struct {
+		name    string
+		prepare func(t *testing.T, base string) string
+	}{
+		{
+			name: "mode 0755",
+			prepare: func(t *testing.T, base string) string {
+				dir := filepath.Join(base, "open")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+		},
+		{
+			name: "symlink",
+			prepare: func(t *testing.T, base string) string {
+				target := filepath.Join(base, "target")
+				if err := os.Mkdir(target, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(base, "link")
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+				return link
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			dir := secureDir(t)
+			dataDir := tc.prepare(t, base)
+			var out bytes.Buffer
+			if err := setup(filepath.Join(dir, "config.json"), dataDir, strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err == nil {
+				t.Fatal("setup succeeded against an unsafe -data-dir mount")
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("refusal left files in the config directory: %d entries", len(entries))
+			}
+			if _, err := os.Lstat(filepath.Join(dataDir, "auth.json")); !os.IsNotExist(err) {
+				t.Error("auth store was created despite refusal")
+			}
+		})
+	}
+}
+
+// TestInitDataDirCreatesMissingDirectory shows a missing -data-dir (like a
+// fresh empty volume mount) is created with mode 0700.
+func TestInitDataDirCreatesMissingDirectory(t *testing.T) {
+	fastInitHash(t)
+	dir := secureDir(t)
+	dataDir := filepath.Join(t.TempDir(), "fresh")
+	var out bytes.Buffer
+	if err := setup(filepath.Join(dir, "config.json"), dataDir, strings.NewReader(wizardAnswersOneHTTPSInstance), &out); err != nil {
+		t.Fatalf("setup: %v\noutput:\n%s", err, out.String())
+	}
+	info, err := os.Stat(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("data directory created by init has mode %04o, want 0700", info.Mode().Perm())
+	}
+}
+
+// wizardAnswersMissingCAFile answers one HTTPS file-key instance with a CA
+// file that does not exist: the wizard questions pass, but the startup
+// validation after publishing the private files fails, so everything this
+// run created must roll back.
+const wizardAnswersMissingCAFile = `127.0.0.1:8080
+yes
+no
+Demo
+https://kuma.example.com
+
+s3cret-kuma-key
+
+/nonexistent/ca.pem
+
+
+no
+no
+admin
+wizard-pw-1
+wizard-pw-1
+`
+
+// TestInitDataDirRollbackOnFailure extends the rollback guarantee to the
+// directories this run created: after a failure, neither files nor the
+// freshly created config/data directories remain. The config and data
+// directories are siblings under one fresh parent, so rollback must remove
+// directories globally deepest-first — a per-ensureDir order would try the
+// parent while the sibling data directory still exists and os.Remove would
+// silently leave the parent behind.
+func TestInitDataDirRollbackOnFailure(t *testing.T) {
+	fastInitHash(t)
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "fresh", "config")
+	dataDir := filepath.Join(root, "fresh", "data")
+
+	var out bytes.Buffer
+	if err := setup(filepath.Join(cfgDir, "config.json"), dataDir, strings.NewReader(wizardAnswersMissingCAFile), &out); err == nil {
+		t.Fatal("expected failure for missing ca_file")
+	}
+	for _, p := range []string{filepath.Join(cfgDir, "config.json"), filepath.Join(cfgDir, "store.key"), filepath.Join(dataDir, "auth.json")} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s left behind after rollback (err=%v)", p, err)
+		}
+	}
+	for _, d := range []string{cfgDir, dataDir, filepath.Join(root, "fresh")} {
+		if _, err := os.Lstat(d); !os.IsNotExist(err) {
+			t.Errorf("created directory %s left behind after rollback (err=%v)", d, err)
+		}
+	}
+}
+
+// TestInitRollbackKeepsPreExistingDirectories: rollback removes only what
+// this run created. A pre-existing directory sitting between created ones
+// (here the parent of the whole fresh subtree) and its content survive the
+// rollback untouched.
+func TestInitRollbackKeepsPreExistingDirectories(t *testing.T) {
+	fastInitHash(t)
+	root := t.TempDir()
+	existing := filepath.Join(root, "existing")
+	if err := os.Mkdir(existing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(existing, "precious.txt")
+	if err := os.WriteFile(precious, []byte("precious existing data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(existing, "fresh", "config")
+	dataDir := filepath.Join(existing, "fresh", "data")
+
+	var out bytes.Buffer
+	if err := setup(filepath.Join(cfgDir, "config.json"), dataDir, strings.NewReader(wizardAnswersMissingCAFile), &out); err == nil {
+		t.Fatal("expected failure for missing ca_file")
+	}
+	if _, err := os.Lstat(filepath.Join(existing, "fresh")); !os.IsNotExist(err) {
+		t.Errorf("created directory left behind after rollback (err=%v)", err)
+	}
+	if data, err := os.ReadFile(precious); err != nil || string(data) != "precious existing data" {
+		t.Errorf("pre-existing content changed: data=%q err=%v", data, err)
+	}
+}
+
+// TestRemoveCreatedDirs: directory rollback is ordered globally deepest-first
+// even when the recorded slice lists parents before children, and a recorded
+// directory that still holds anything — here foreign content written after
+// the run created the directories — is never removed.
+func TestRemoveCreatedDirs(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a")
+	b := filepath.Join(root, "a", "b")
+	c := filepath.Join(root, "a", "b", "c")
+	d := filepath.Join(root, "a", "d")
+	for _, dir := range []string{c, d} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	foreign := filepath.Join(b, "keep.txt")
+	if err := os.WriteFile(foreign, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parent-first input on purpose: per-call ordering would try "a" while
+	// "b" and "d" still exist and leave the whole subtree behind.
+	removeCreatedDirs([]string{a, b, c, d})
+
+	for _, dir := range []string{c, d} {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("empty directory %s was not rolled back (err=%v)", dir, err)
+		}
+	}
+	for _, dir := range []string{a, b} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			t.Errorf("directory %s holding content must survive rollback (err=%v)", dir, err)
+		}
+	}
+	if data, err := os.ReadFile(foreign); err != nil || string(data) != "precious" {
+		t.Errorf("content of surviving directory changed: data=%q err=%v", data, err)
 	}
 }

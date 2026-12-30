@@ -135,18 +135,19 @@ docker exec upyard /usr/local/bin/upyard check --quick-start
 
 Open <http://localhost:8080> as `admin`. Docker administrators can inspect environment variables. Use Compose for mounted secrets. The volume retains credentials across restarts. If interrupted before entering the password, repeat initialization. If initialization partially wrote files, restore the complete volume from a private backup. Never delete individual files. Use `docker start upyard` after a normal stop. See [lost passkey, 2FA and password recovery](docs/recovery.md#quick-start-volumes) and [backups](docs/install.md#backup-and-restore).
 
-For a configured deployment you can also run the interactive wizard inside the container. It writes `config.json`, `auth.json`, `store.key`, and `kuma-1.key` (all mode `0600`) into a directory you mount, refusing to touch existing files; enter `0.0.0.0:8080` as the listen address when asked. The wizard only writes into a real directory owned by `65532:65532` with mode `0700` — prepare `config` with the same helper as in [Compose setup](docs/install.md#configured-deployment) (it refuses a symlinked `config` and adjusts only the directory itself, never recursively, so an existing deployment's files are untouched) and run:
+For a configured deployment you can also run the interactive wizard inside the container. It writes `config.json`, `store.key`, and `kuma-1.key` (all mode `0600`) into a config directory you mount, refusing to touch existing files; enter `0.0.0.0:8080` as the listen address when asked. The wizard only writes into real directories owned by `65532:65532` with mode `0700` — prepare `config` and `data` with the same helper as in [Compose setup](docs/install.md#configured-deployment) (it refuses a symlinked directory and adjusts only the directory itself, never recursively, so an existing deployment's files are untouched) and run:
 
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
-docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
-  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
+  -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
+  "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard
 ```
 
-For a scripted run use `-i` without `-t` and pipe the answers (see [Scripted in Docker](docs/manual/init-wizard.md#scripted-in-docker)). Recovery commands (`admin reset-password`, `remove-passkeys`, `disable-2fa`) for Docker, Compose and quick-start volumes, including `--quick-start` for all three, are in [Password reset](docs/manual/password-reset.md). Because this layout mounts `./config` read-only, move `auth.json` to the writable `./data` mount (documented there) before relying on in-place recovery, password changes or passkey/TOTP enrollment.
+For a scripted run use `-i` without `-t` and pipe the answers (see [Scripted in Docker](docs/manual/init-wizard.md#scripted-in-docker)). Recovery commands (`admin reset-password`, `remove-passkeys`, `disable-2fa`) for Docker, Compose and quick-start volumes, including `--quick-start` for all three, are in [Password reset](docs/manual/password-reset.md). With `-data-dir /var/lib/upyard` the wizard puts `auth.json` on the writable `./data` mount and points `auth.store_file` at that absolute path, so in-place recovery, password changes and passkey/TOTP enrollment all save while the config directory stays read-only.
 
-Then mount the same directory read-only at `/etc/upyard` for `serve` (the generated config references its sibling files relatively):
+Then mount the config directory read-only at `/etc/upyard` for `serve` and keep the data mount writable at `/var/lib/upyard` (the generated config references `store.key` and the API key files relatively, next to itself, and the auth store by its absolute `-data-dir` path):
 
 ```yaml
     environment:
@@ -156,6 +157,7 @@ Then mount the same directory read-only at `/etc/upyard` for `serve` (the genera
       UPYARD_CONFIG: /etc/upyard/config.json
     volumes:
       - ./config:/etc/upyard:ro
+      - ./data:/var/lib/upyard
 ```
 
 For a standalone password hash, pipe one password line from a secret manager into this command and redirect the result to a private file.

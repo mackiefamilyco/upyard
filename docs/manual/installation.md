@@ -33,16 +33,17 @@ The Compose example runs the container read-only with all capabilities dropped, 
 
 ### Running the wizard inside the container
 
-If you do not want to hand-write `config.json`, run the interactive wizard in the container and mount the result read-only. The wizard only writes into a real directory owned by `65532:65532` with mode `0700`; the helper below prepares `config` that way (it refuses a symlinked `config` and adjusts only the directory itself, never recursively):
+If you do not want to hand-write `config.json`, run the interactive wizard in the container and mount the result read-only. The wizard only writes into real directories owned by `65532:65532` with mode `0700`; the helper below prepares `config` and `data` that way (it refuses a symlinked directory and adjusts only the directory itself, never recursively):
 
 ```bash
 IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
-docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'test ! -L config; umask 077 && mkdir -p config && chown 65532:65532 config && chmod 0700 config'
+docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
-  -v "$PWD/config:/setup" -w /setup "$IMAGE" init -config /setup/config.json
+  -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
+  "$IMAGE" init -config /setup/config.json -data-dir /var/lib/upyard
 ```
 
-Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `auth.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted directory and never overwrites existing files. For a scripted run use `-i` instead of `-it` and pipe the answers; see [First-run wizard](init-wizard.md#scripted-in-docker). Because the wizard's directory is mounted read-only at `/etc/upyard` for `serve`, the auth store there can be neither recovered nor updated (forced password change, passkeys, TOTP) by the running server. Move `auth.json` to the writable `./data` mount once, as described in [Password reset](password-reset.md#wizard-generated-layout-read-only-config-mount).
+Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `config.json`, `store.key`, and `kuma-N.key` (all mode `0600`) into the mounted config directory, writes `auth.json` into the writable data mount, and never overwrites existing files. For a scripted run use `-i` instead of `-it` and pipe the answers; see [First-run wizard](init-wizard.md#scripted-in-docker). The auth store stays writable for the running server (forced password change, passkeys, TOTP, per-user time zones) and for the recovery commands, while the config directory mount remains read-only.
 
 ### Quick start without a config file
 

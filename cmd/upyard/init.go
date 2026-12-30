@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -29,10 +30,16 @@ import (
 // tests to keep the wizard fast.
 var initHashPassword = auth.HashPassword
 
+// defaultInitDataDir is the documented writable container mount for the auth
+// store: pass -data-dir /var/lib/upyard to upyard init in Docker and mount the
+// host data directory there.
+const defaultInitDataDir = "/var/lib/upyard"
+
 func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", "", "path for the new JSON config file (or set "+config.EnvConfigPath+")")
+	dataDir := fs.String("data-dir", "", "writable directory for the auth store (e.g. "+defaultInitDataDir+" in the container); empty keeps it next to the config")
 	if fs.Parse(args) != nil || fs.NArg() != 0 {
 		printUsage(stderr)
 		return 2
@@ -51,7 +58,14 @@ func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	target = abs
-	if err := setup(target, stdin, stderr); err != nil {
+	data := strings.TrimSpace(*dataDir)
+	if data != "" {
+		if data, err = filepath.Abs(data); err != nil {
+			fmt.Fprintln(stderr, "Setup stopped:", err)
+			return 1
+		}
+	}
+	if err := setup(target, data, stdin, stderr); err != nil {
 		fmt.Fprintln(stderr, "Setup stopped:", err)
 		return 1
 	}
@@ -102,19 +116,53 @@ func publish(path string, data []byte) error {
 }
 
 // setup runs the interactive first-run wizard and writes the config, auth
-// store, store key, and API key files next to path. Before anything is
-// written, the data directory must be a real directory owned by the current
-// user with mode 0700 (missing directories are created that way; unsafe
-// existing ones are refused with fix instructions, never modified). It
-// refuses to overwrite any existing file, validates the result with the same
-// loader used at startup, and rolls back every file it created when anything
+// store, store key, and API key files. The config, store key and API key
+// files always land next to path. With dataDir empty the auth store also
+// lands there ("auth.json"); with dataDir set (Docker: the writable data
+// mount, e.g. /var/lib/upyard) the auth store is written to dataDir and the
+// generated config references it by absolute path, so a read-only config
+// mount cannot block store writes. Before anything is written, each target
+// directory must be a real directory owned by the current user with mode
+// 0700 (missing directories are created that way; unsafe existing ones are
+// refused with fix instructions, never modified). It refuses to overwrite
+// any existing file, validates the result with the same loader used at
+// startup, and rolls back every file and directory it created when anything
 // fails.
-func setup(path string, in io.Reader, out io.Writer) error {
+func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	dir := filepath.Dir(path)
-	if err := config.EnsurePrivateDir(dir); err != nil {
+	var created []string
+	var createdDirs []string
+	// Roll back everything this run created, files first, then directories
+	// globally deepest-first; os.Remove only deletes empty directories, so
+	// anything pre-existing or non-empty is left untouched.
+	defer func() {
+		for _, p := range created {
+			_ = os.Remove(p)
+		}
+		removeCreatedDirs(createdDirs)
+	}()
+
+	ensureDir := func(target string) error {
+		// Record before creating: MkdirAll can fail partway, and a created
+		// directory can then fail the mode check (for example under a
+		// restrictive umask). Rollback ignores paths that were never created.
+		createdDirs = append(createdDirs, missingDirs(target)...)
+		return config.EnsurePrivateDir(target)
+	}
+	if err := ensureDir(dir); err != nil {
 		return err
 	}
-	for _, p := range []string{path, filepath.Join(dir, "auth.json"), filepath.Join(dir, "store.key")} {
+
+	// The auth store goes to dataDir when given (Docker's writable mount),
+	// otherwise next to the config as before.
+	storePath := filepath.Join(dir, "auth.json")
+	if dataDir != "" {
+		if err := ensureDir(dataDir); err != nil {
+			return err
+		}
+		storePath = filepath.Join(dataDir, "auth.json")
+	}
+	for _, p := range []string{path, storePath, filepath.Join(dir, "store.key")} {
 		if _, err := os.Lstat(p); err == nil {
 			return fmt.Errorf("refusing to overwrite existing file %s (delete it first only if you have a private backup)", p)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -204,6 +252,9 @@ func setup(path string, in io.Reader, out io.Writer) error {
 	}
 
 	fmt.Fprintln(out, "This wizard writes a new Upyard configuration with private files next to it.")
+	if dataDir != "" {
+		fmt.Fprintf(out, "The auth store goes to %s (writable by the server); store.key and the API key files stay next to the config.\n", storePath)
+	}
 	fmt.Fprintln(out, "The data directory must be owned by you with mode 0700 (a missing one is created that way).")
 	fmt.Fprintln(out, "Tip: give the wizard its own directory, e.g. -config ./upyard-data/config.json, instead of a shared one.")
 	fmt.Fprintln(out, "Nothing is overwritten: an existing config, auth store or store key stops the setup.")
@@ -251,7 +302,7 @@ func setup(path string, in io.Reader, out io.Writer) error {
 		seenNames[fmt.Sprint(inst["name"])] = struct{}{}
 		instances = append(instances, inst)
 		if keyFile != "" {
-			files[keyFile] = keyData
+			files[filepath.Join(dir, keyFile)] = keyData
 		}
 		if !askYesNo("Add another instance?", false) {
 			break
@@ -292,7 +343,7 @@ func setup(path string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	files["auth.json"], err = authstore.Encode(doc)
+	files[storePath], err = authstore.Encode(doc)
 	if err != nil {
 		return err
 	}
@@ -300,14 +351,18 @@ func setup(path string, in io.Reader, out io.Writer) error {
 	if _, err := rand.Read(key); err != nil {
 		return err
 	}
-	files["store.key"] = []byte(hex.EncodeToString(key))
+	files[filepath.Join(dir, "store.key")] = []byte(hex.EncodeToString(key))
 
+	storeFile := "auth.json"
+	if dataDir != "" {
+		storeFile = storePath
+	}
 	raw := map[string]any{
 		"listen_addr": listenAddr,
 		"auth": map[string]any{
 			"mode":           "password",
 			"username":       user,
-			"store_file":     "auth.json",
+			"store_file":     storeFile,
 			"store_key_file": "store.key",
 			"cookie_secure":  cookieSecure,
 		},
@@ -326,16 +381,9 @@ func setup(path string, in io.Reader, out io.Writer) error {
 	// loader used at startup — file permissions, TLS settings, API key
 	// references and the seeded auth store must all hold — and only then
 	// publish the config itself so a crash or validation failure never leaves
-	// a config that points at missing files. On failure, roll back only files
-	// created by this invocation.
-	var created []string
-	defer func() {
-		for _, p := range created {
-			_ = os.Remove(p)
-		}
-	}()
-	for name, body := range files {
-		p := filepath.Join(dir, name)
+	// a config that points at missing files. On failure, the deferred cleanup
+	// rolls back only files and directories created by this invocation.
+	for p, body := range files {
 		if err := publish(p, body); err != nil {
 			return err
 		}
@@ -348,7 +396,49 @@ func setup(path string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	created = nil
+	createdDirs = nil
 	return nil
+}
+
+// removeCreatedDirs removes the directories recorded as created by this run,
+// globally deepest-first across all ensureDir calls, so a parent is never
+// removed while a directory it still holds exists. os.Remove only deletes
+// empty directories, so a recorded directory holding anything else is left
+// in place; only directories the run created are ever handed in.
+func removeCreatedDirs(dirs []string) {
+	sort.Slice(dirs, func(i, j int) bool {
+		return pathDepth(dirs[i]) > pathDepth(dirs[j])
+	})
+	for _, d := range dirs {
+		_ = os.Remove(d)
+	}
+}
+
+// pathDepth counts the separators in a path; more separators mean deeper in
+// the tree.
+func pathDepth(dir string) int {
+	return strings.Count(dir, string(os.PathSeparator))
+}
+
+// missingDirs returns dir and its ancestors up to the first path that already
+// exists, deepest first. Lstat errors other than non-existence stop the walk;
+// EnsurePrivateDir reports them afterwards.
+func missingDirs(dir string) []string {
+	var missing []string
+	for {
+		if _, err := os.Lstat(dir); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		missing = append(missing, dir)
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return missing
 }
 
 // askInstance collects one instance's settings. It returns the instance config

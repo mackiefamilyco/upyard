@@ -116,7 +116,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage:
-  upyard init [-config config.json]
+  upyard init [-config config.json] [-data-dir /var/lib/upyard]
   upyard check [-config /path/to/config.json | --quick-start]
   upyard [serve] [-config /path/to/config.json | --quick-start]
   upyard mcp [-config /path/to/config.json]
@@ -125,7 +125,7 @@ func printUsage(w io.Writer) {
   upyard healthcheck [-config /path/to/config.json] [-timeout 5s]
 
 Subcommands:
-  init            Interactive first-run setup: write a validated config with private auth store, store key and API key files, then check connections
+  init            Interactive first-run setup: write a validated config with private auth store, store key and API key files, then check connections (-data-dir puts the auth store on a writable mount, e.g. /var/lib/upyard in Docker)
   check           Test each Kuma metrics endpoint once
   serve           Run the Upyard poller and read-only web dashboard (default)
   mcp             Run the read-only MCP server over stdio (newline-delimited JSON)
