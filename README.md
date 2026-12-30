@@ -27,7 +27,7 @@ Upyard combines multiple [Uptime Kuma](https://github.com/louislam/uptime-kuma) 
 - **Down-first multi-instance dashboard**: Summary counts (`down`, `pending`, `unknown`, `maintenance`, `up`, plus reachable/unreachable instances), down-first monitor ordering, per-instance filter (`?instance=<name>`), and last check ages.
 - **Fail-safe status reporting**: Unreachable or stale (`> 3 * poll_interval`) instances are shown as `unreachable` and all of their monitors as `unknown` with stale response times and certificate expiry suppressed (`—`), never `up`.
 - **Responsive & accessible UI**: Mobile-first layout (cards below `68rem`, table at `68rem` and wider), large labeled controls, visible `:focus-visible` outlines, pre-paint light/dark theme initialization following `prefers-color-scheme` with an accessible toggle, and text status badges.
-- **UTC everywhere**: Times are stored and compared in UTC, logs use RFC 3339 UTC with a trailing `Z`, and every dashboard or account timestamp carries a `UTC` zone label with the exact instant on hover.
+- **Time zones without ambiguity**: Times are stored and compared in UTC. An optional `timezone` sets the instance display zone and `log_timezone` the application log zone (default UTC: RFC 3339 with a trailing `Z`), each accepting only `UTC` or a valid IANA name — rejected at startup otherwise. A per-user override lives in the versioned auth store (UI wiring in an upcoming release), and the append-only audit log always stays in UTC.
 - **Read-only MCP server**: Built into the same binary (`upyard mcp` over stdio by default, plus optional bearer-authenticated `/mcp` over HTTP with Host/Origin allowlists, failed-auth throttling, and fail-closed TLS on non-loopback dedicated listeners).
 - **Fail-closed authentication**: Binds `127.0.0.1:8080` by default and refuses to start on any non-loopback address unless `password` or `trusted_proxy` authentication is configured.
 - **Hardened by default**: Strict CSP (`default-src 'none'`, no inline scripts or styles), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cache-Control: no-store` on dynamic HTML/JSON/API/auth/MCP routes (`public, max-age=3600` on static assets), URL/secret redaction, and minimal distroless non-root container image.
@@ -225,6 +225,8 @@ Pass the configuration path with `-config /path/to/config.json` or `UPYARD_CONFI
 
 Key settings:
 - `listen_addr`: Default `127.0.0.1:8080` (`UPYARD_LISTEN_ADDR`). Non-loopback requires auth.
+- `timezone`: Optional instance display time zone, default `UTC`. Accepts only `UTC` or a valid IANA name such as `Europe/Berlin`; `Local`, abbreviations (`CET`, `EST`), fixed offsets (`+02:00`) and unknown names fail startup. See [Time zones](#time-zones).
+- `log_timezone`: Optional time zone for application log timestamps. Unset or `UTC` keeps the RFC 3339 `Z` output exactly; any other valid IANA zone renders RFC 3339 with that zone's explicit numeric offset at the logged instant (including all structured-log time values), so DST transitions show as offset changes. Invalid values fail startup. The append-only audit log always stays in UTC.
 - `poll_interval`: Default `60s`, minimum `60s` (`UPYARD_POLL_INTERVAL`) to respect Uptime Kuma's 60 req/min rate limit.
 - `request_timeout`: Default `10s`, maximum `30s` (`UPYARD_REQUEST_TIMEOUT`).
 - `cert_expiry_days` sets the certificate warning window (1–3650 days, default 14, `UPYARD_CERT_EXPIRY_DAYS`).
@@ -235,6 +237,21 @@ Key settings:
 - For [private or self-signed Uptime Kuma certificates](docs/configuration.md#private-or-self-signed-uptime-kuma-certificates), prefer `ca_file`, then `tls_fingerprint_sha256`. Use `tls_skip_verify: true` only as a last resort. A `ca_file` must be a regular file (symlinks are never followed) of at most 1 MiB; public CA bundles do not need secret-file permissions. Quick start supports the pin and skip options per instance.
 - `instances`: One or more Uptime Kuma origins (`https://` required unless `allow_http: true`), each with a unique `name` and exactly one of `api_key_file` (`0600`) or `api_key_env`. `HTTP_PROXY` / `HTTPS_PROXY` environment variables are not used for instance polling.
 - Set `"link_url": "https://status.example.com/kuma"` on an instance to give viewers a browser address while keeping its polling origin private. Omitting it exposes `url` as the link base. Instance and monitor names marked ↗ open Uptime Kuma in a new tab. **Filter** limits the Upyard view, **Monitors** toggles the group, and the target link opens the monitored service.
+
+## Time zones
+
+Upyard stores and compares all times in UTC — that never changes. What you can configure is how times are *displayed* and how application logs are *stamped*:
+
+- `timezone` (top level, optional): the instance display time zone. Default `UTC`. Accepts only `UTC` or a valid IANA name such as `Europe/Berlin` or `America/Phoenix`; `Local`, abbreviations (`CET`, `EST`), fixed offsets (`+02:00`, `-0500`) and unknown names are rejected at startup with a clear error. Existing configs without the field keep working unchanged.
+- `log_timezone` (top level, optional): the zone used for application log timestamps. Unset or `UTC` produces exactly the previous output — RFC 3339 with a trailing `Z` — while any other valid IANA zone renders RFC 3339 with the explicit numeric offset of that zone at the logged instant (for example `2026-01-15T07:00:00-05:00` for `America/New_York`), including every time value in structured logs. Because the offset is computed per instant, DST transitions appear as offset changes. Invalid values fail startup. Every subcommand (`serve`, `check`, `mcp`, `admin`, `init`, `healthcheck`) initializes logging the same way, and errors emitted before the config is loaded are already stamped in the default UTC format.
+- The append-only audit log is always kept in UTC regardless of these settings: it is a security record meant for correlation across systems, so it never shifts with display preferences.
+- The IANA time-zone database is embedded in the binary, so minimal container images work without a `tzdata` package; the container still defaults to UTC and the commented `TZ` line only changes the container clock, never Upyard's rendering.
+
+**Per-user overrides.** Each user's display preference is stored per user in the versioned JSON auth store (`auth.store_file`) as an optional `timezone` field: absent or cleared means "use the instance default", and setting or clearing one user never touches another user's override or any credential. The storage, validation and a safe startup migration ship in this release; the web UI for choosing a zone follows in an upcoming release.
+
+**Auth store migration.** The per-user field is an additive, forward-compatible change: the store version stays `1`, so older binaries keep reading (and preserving) stores written by this release, and this release reads v0.1.0 stores unchanged. On startup (`upyard serve`, `upyard mcp`) Upyard normalizes an existing store to the current layout only when needed: it writes a private (`0600`) backup of the exact previous bytes first — aborting without any modification if the backup fails — then rewrites atomically (temp file, fsync, rename). The migration is idempotent: a store that is already canonical is left alone, with no backup created and no bytes changed, so restarts and repeated runs are free. Users, password hashes, passkeys, encrypted TOTP secrets, recovery codes and unknown fields are preserved; sessions are never in the store (they live in server memory), so none are affected. Fresh installs and auth modes without a store are no-ops. To roll back, stop Upyard and copy the `auth.json.bak-<timestamp>` file printed in the startup log over `auth.json` (keep mode `0600`), or restore the whole data directory from your pre-upgrade backup.
+
+Details: [docs/manual/time-zones.md](docs/manual/time-zones.md).
 
 ## Authentication
 

@@ -1,0 +1,513 @@
+package authstore
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestUserTimezoneSetGetClear(t *testing.T) {
+	doc, err := NewSeedDocument("admin", fastHash(t, "pw-admin"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	if err := doc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+		t.Fatalf("SetUserTimezone: %v", err)
+	}
+	zone, err := doc.UserTimezone("admin")
+	if err != nil {
+		t.Fatalf("UserTimezone: %v", err)
+	}
+	if zone != "Europe/Berlin" {
+		t.Fatalf("UserTimezone = %q, want Europe/Berlin", zone)
+	}
+
+	if err := doc.ClearUserTimezone("admin"); err != nil {
+		t.Fatalf("ClearUserTimezone: %v", err)
+	}
+	zone, err = doc.UserTimezone("admin")
+	if err != nil {
+		t.Fatalf("UserTimezone after clear: %v", err)
+	}
+	if zone != "" {
+		t.Fatalf("UserTimezone after clear = %q, want empty (inherit instance default)", zone)
+	}
+
+	// Clearing an already-absent override is a no-op success.
+	if err := doc.ClearUserTimezone("admin"); err != nil {
+		t.Fatalf("ClearUserTimezone twice: %v", err)
+	}
+}
+
+func TestUserTimezonePerUserIsolation(t *testing.T) {
+	doc, err := NewSeedDocument("admin", fastHash(t, "pw-admin"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	if err := doc.SetPasswordHash("admin", fastHash(t, "pw-admin")); err != nil {
+		t.Fatalf("seed SetPasswordHash: %v", err)
+	}
+	// Add a second user directly.
+	doc.Users = append(doc.Users, User{
+		Username: "operator",
+		Password: &PasswordCredential{Algo: PasswordAlgoArgon2id, Hash: fastHash(t, "pw-operator")},
+	})
+
+	if err := doc.SetUserTimezone("admin", "America/New_York"); err != nil {
+		t.Fatalf("SetUserTimezone admin: %v", err)
+	}
+	if err := doc.SetUserTimezone("operator", "Australia/Sydney"); err != nil {
+		t.Fatalf("SetUserTimezone operator: %v", err)
+	}
+
+	zone, err := doc.UserTimezone("admin")
+	if err != nil || zone != "America/New_York" {
+		t.Fatalf("admin zone = %q, %v", zone, err)
+	}
+	zone, err = doc.UserTimezone("operator")
+	if err != nil || zone != "Australia/Sydney" {
+		t.Fatalf("operator zone = %q, %v", zone, err)
+	}
+
+	// Updating one user must not touch the other's override or credentials.
+	if err := doc.SetUserTimezone("admin", "UTC"); err != nil {
+		t.Fatalf("re-SetUserTimezone admin: %v", err)
+	}
+	zone, err = doc.UserTimezone("operator")
+	if err != nil || zone != "Australia/Sydney" {
+		t.Fatalf("operator zone changed: %q, %v", zone, err)
+	}
+	if err := doc.ClearUserTimezone("operator"); err != nil {
+		t.Fatalf("ClearUserTimezone operator: %v", err)
+	}
+	zone, err = doc.UserTimezone("admin")
+	if err != nil || zone != "UTC" {
+		t.Fatalf("admin zone changed: %q, %v", zone, err)
+	}
+}
+
+func TestUserTimezoneUnknownUser(t *testing.T) {
+	doc, err := NewSeedDocument("admin", fastHash(t, "pw-admin"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	if _, err := doc.UserTimezone("ghost"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("UserTimezone(ghost) err = %v, want ErrUserNotFound", err)
+	}
+	if err := doc.SetUserTimezone("ghost", "Europe/Berlin"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("SetUserTimezone(ghost) err = %v, want ErrUserNotFound", err)
+	}
+	if err := doc.ClearUserTimezone("ghost"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("ClearUserTimezone(ghost) err = %v, want ErrUserNotFound", err)
+	}
+}
+
+func TestUserTimezoneValidation(t *testing.T) {
+	doc, err := NewSeedDocument("admin", fastHash(t, "pw-admin"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	for _, bad := range []string{"", "Local", "CET", "EST", "+02:00", "-0500", "Nope/Nowhere", "Europe//Berlin"} {
+		if err := doc.SetUserTimezone("admin", bad); err == nil {
+			t.Errorf("SetUserTimezone(%q) succeeded, want rejection", bad)
+		}
+	}
+	if zone, _ := doc.UserTimezone("admin"); zone != "" {
+		t.Fatalf("rejected values mutated the store: %q", zone)
+	}
+	for _, good := range []string{"UTC", "Europe/Berlin", "America/Phoenix", "Asia/Kathmandu"} {
+		if err := doc.SetUserTimezone("admin", good); err != nil {
+			t.Errorf("SetUserTimezone(%q) rejected: %v", good, err)
+		}
+	}
+}
+
+func TestUserTimezoneRoundTripPreservesData(t *testing.T) {
+	doc, err := NewSeedDocument("admin", fastHash(t, "pw-admin"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	if err := doc.SetUserTimezone("admin", "Europe/Berlin"); err != nil {
+		t.Fatalf("SetUserTimezone: %v", err)
+	}
+	doc.Users[0].Extra = map[string]json.RawMessage{"display_name": json.RawMessage(`"Operator"`)}
+	doc.Extra = map[string]json.RawMessage{"metadata": json.RawMessage(`{"created_by":"test"}`)}
+
+	encoded, err := Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	parsed, err := Parse(encoded)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	zone, err := parsed.UserTimezone("admin")
+	if err != nil || zone != "Europe/Berlin" {
+		t.Fatalf("round-trip zone = %q, %v", zone, err)
+	}
+	assertRawJSONEqual(t, parsed.Users[0].Extra["display_name"], `"Operator"`)
+	assertRawJSONEqual(t, parsed.Extra["metadata"], `{"created_by":"test"}`)
+	// Password verification still works after the round trip.
+	ok, err := parsed.VerifyCredentials("admin", "pw-admin")
+	if err != nil || !ok {
+		t.Fatalf("VerifyCredentials after round trip: ok=%v err=%v", ok, err)
+	}
+}
+
+// assertRawJSONEqual fails the test when raw does not decode to the same JSON
+// value as expected, tolerating reformatting (indentation, key order is not
+// tolerated for objects beyond decode semantics).
+func assertRawJSONEqual(t *testing.T, raw json.RawMessage, expected string) {
+	t.Helper()
+	var gotVal, wantVal any
+	if err := json.Unmarshal(raw, &gotVal); err != nil {
+		t.Fatalf("stored value %s does not decode: %v", raw, err)
+	}
+	if err := json.Unmarshal([]byte(expected), &wantVal); err != nil {
+		t.Fatalf("test expectation %s does not decode: %v", expected, err)
+	}
+	gotNorm, _ := json.Marshal(gotVal)
+	wantNorm, _ := json.Marshal(wantVal)
+	if !bytes.Equal(gotNorm, wantNorm) {
+		t.Fatalf("stored value = %s, want %s", gotNorm, wantNorm)
+	}
+}
+
+func TestParseRejectsInvalidTimezone(t *testing.T) {
+	raw := []byte(`{
+		"version": 1,
+		"users": [
+			{
+				"username": "admin",
+				"timezone": "Local",
+				"password": {"algo": "argon2id", "hash": "` + fastHash(t, "x").Value() + `"}
+			}
+		]
+	}`)
+	if _, err := Parse(raw); err == nil || !strings.Contains(err.Error(), `"timezone"`) {
+		t.Fatalf("Parse with timezone Local: err = %v, want timezone rejection", err)
+	}
+}
+
+// realisticLegacyStore returns the bytes of a v0.1.0-era store: version 1,
+// two users with passkeys, encrypted TOTP, recovery codes, per-user and
+// document-level unknown fields, and no timezone anywhere.
+func realisticLegacyStore(t *testing.T) []byte {
+	t.Helper()
+	hashA := fastHash(t, "legacy-pass-a").Value()
+	hashB := fastHash(t, "legacy-pass-b").Value()
+	return []byte(`{
+  "version": 1,
+  "metadata": {"created_by": "upyard-0.1.0"},
+  "users": [
+    {
+      "username": "admin",
+      "display_name": "Primary Operator",
+      "password": {
+        "algo": "argon2id",
+        "hash": "` + hashA + `",
+        "updated_at": "2026-12-20T10:00:00Z"
+      },
+      "passkeys": [
+        {"id": "cred-abc", "label": "YubiKey 5", "added_at": "2026-11-01T09:00:00Z"}
+      ],
+      "totp": {
+        "enabled": true,
+        "encrypted_secret": "aes256gcm:0123456789abcdef",
+        "created_at": "2026-10-15T08:30:00Z"
+      },
+      "recovery_codes": [
+        {"hash": "rc1digest", "used_at": null},
+        {"hash": "rc2digest"}
+      ],
+      "last_seen": "2026-12-28T22:00:00Z"
+    },
+    {
+      "username": "operator",
+      "must_change_password": true,
+      "password": {
+        "algo": "argon2id",
+        "hash": "` + hashB + `"
+      },
+      "passkeys": [],
+      "totp": null,
+      "recovery_codes": []
+    }
+  ]
+}`)
+}
+
+func TestMigrateLegacyStore(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	legacy := realisticLegacyStore(t)
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+
+	backupPath, migrated, err := Migrate(storePath, time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if !migrated {
+		t.Fatal("Migrate reported no change for a legacy store")
+	}
+	if backupPath == "" {
+		t.Fatal("Migrate returned no backup path")
+	}
+
+	// The backup must be private and hold the exact pre-migration bytes.
+	info, err := os.Stat(backupPath)
+	if err != nil {
+		t.Fatalf("stat backup: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("backup permissions = %04o, want 0600", perm)
+	}
+	backupBytes, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !bytes.Equal(backupBytes, legacy) {
+		t.Fatal("backup does not contain the exact pre-migration store bytes")
+	}
+
+	// The migrated store must parse and preserve every credential and unknown field.
+	doc, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile migrated store: %v", err)
+	}
+	if doc.Version != 1 {
+		t.Fatalf("migrated version = %d, want 1 (additive change, no version bump)", doc.Version)
+	}
+	if len(doc.Users) != 2 {
+		t.Fatalf("migrated users = %d, want 2", len(doc.Users))
+	}
+	if zone, _ := doc.UserTimezone("admin"); zone != "" {
+		t.Fatalf("admin gained a timezone during migration: %q", zone)
+	}
+	if got := string(doc.Extra["metadata"]); !strings.Contains(got, "upyard-0.1.0") {
+		t.Fatalf("document unknown field lost: %s", got)
+	}
+	admin := doc.Users[doc.FindUser("admin")]
+	if got := string(admin.Extra["last_seen"]); got != `"2026-12-28T22:00:00Z"` {
+		t.Fatalf("user unknown field lost: %s", got)
+	}
+	if got := string(admin.Passkeys); !strings.Contains(got, "cred-abc") {
+		t.Fatalf("passkeys not preserved: %s", got)
+	}
+	if got := string(admin.TOTP); !strings.Contains(got, "aes256gcm:0123456789abcdef") {
+		t.Fatalf("encrypted TOTP secret not preserved: %s", got)
+	}
+	if got := string(admin.RecoveryCodes); !strings.Contains(got, "rc1digest") || !strings.Contains(got, "rc2digest") {
+		t.Fatalf("recovery codes not preserved: %s", got)
+	}
+	if !doc.MustChangePassword("operator") {
+		t.Fatal("must_change_password flag not preserved")
+	}
+	ok, err := doc.VerifyCredentials("admin", "legacy-pass-a")
+	if err != nil || !ok {
+		t.Fatalf("admin password no longer verifies after migration: ok=%v err=%v", ok, err)
+	}
+	ok, err = doc.VerifyCredentials("operator", "legacy-pass-b")
+	if err != nil || !ok {
+		t.Fatalf("operator password no longer verifies after migration: ok=%v err=%v", ok, err)
+	}
+
+	// Store permissions must stay private after the atomic rewrite.
+	info, err = os.Stat(storePath)
+	if err != nil {
+		t.Fatalf("stat migrated store: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("migrated store permissions = %04o, want 0600", perm)
+	}
+
+	// Idempotency: a second run must not change data or create another backup.
+	migratedBytes, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read migrated store: %v", err)
+	}
+	backup2, migrated2, err := Migrate(storePath, time.Date(2026, 12, 29, 12, 1, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if migrated2 || backup2 != "" {
+		t.Fatalf("second Migrate rewrote the store (migrated=%v backup=%q)", migrated2, backup2)
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read store after second Migrate: %v", err)
+	}
+	if !bytes.Equal(after, migratedBytes) {
+		t.Fatal("second Migrate changed the store bytes")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	backups := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "auth.json.bak-") {
+			backups++
+		}
+	}
+	if backups != 1 {
+		t.Fatalf("found %d backups, want exactly 1", backups)
+	}
+}
+
+func TestMigrateMissingStoreIsNoop(t *testing.T) {
+	backupPath, migrated, err := Migrate(filepath.Join(t.TempDir(), "auth.json"), time.Now())
+	if err != nil {
+		t.Fatalf("Migrate on missing store: %v", err)
+	}
+	if migrated || backupPath != "" {
+		t.Fatalf("Migrate on missing store = (%q, %v), want no-op", backupPath, migrated)
+	}
+}
+
+func TestMigrateBackupFailureLeavesStoreUntouched(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	legacy := realisticLegacyStore(t)
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+	// Make the directory unwritable so creating the backup file fails.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	backupPath, migrated, err := Migrate(storePath, time.Now())
+	if err == nil {
+		t.Fatal("Migrate succeeded despite backup failure")
+	}
+	if migrated || backupPath != "" {
+		t.Fatalf("Migrate = (%q, %v) on backup failure", backupPath, migrated)
+	}
+	after, readErr := os.ReadFile(storePath)
+	if readErr != nil {
+		t.Fatalf("read store after failed migration: %v", readErr)
+	}
+	if !bytes.Equal(after, legacy) {
+		t.Fatal("store was modified even though the backup failed")
+	}
+}
+
+func TestMigrateRefusesInvalidStore(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	garbage := []byte(`{"version": 1, "users": []}`)
+	if err := os.WriteFile(storePath, garbage, 0o600); err != nil {
+		t.Fatalf("write store: %v", err)
+	}
+	if _, _, err := Migrate(storePath, time.Now()); err == nil {
+		t.Fatal("Migrate accepted an invalid store")
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if !bytes.Equal(after, garbage) {
+		t.Fatal("invalid store was modified")
+	}
+}
+
+func TestMigrateRefusesInsecurePermissions(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	legacy := realisticLegacyStore(t)
+	if err := os.WriteFile(storePath, legacy, 0o644); err != nil {
+		t.Fatalf("write store: %v", err)
+	}
+	if _, _, err := Migrate(storePath, time.Now()); err == nil {
+		t.Fatal("Migrate accepted a group-readable store")
+	}
+	after, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if !bytes.Equal(after, legacy) {
+		t.Fatal("insecure store was modified")
+	}
+}
+
+func TestMigrateThenTimezoneOverridePreservesEverything(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "auth.json")
+	legacy := realisticLegacyStore(t)
+	if err := os.WriteFile(storePath, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+	if _, _, err := Migrate(storePath, time.Now()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	doc, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if err := doc.SetUserTimezone("operator", "America/Phoenix"); err != nil {
+		t.Fatalf("SetUserTimezone: %v", err)
+	}
+	if _, err := SaveFile(storePath, doc, time.Now()); err != nil {
+		t.Fatalf("SaveFile: %v", err)
+	}
+
+	reloaded, err := LoadFile(storePath)
+	if err != nil {
+		t.Fatalf("LoadFile after write: %v", err)
+	}
+	zone, err := reloaded.UserTimezone("operator")
+	if err != nil || zone != "America/Phoenix" {
+		t.Fatalf("operator zone = %q, %v", zone, err)
+	}
+	if zone, _ := reloaded.UserTimezone("admin"); zone != "" {
+		t.Fatalf("admin zone = %q, want empty", zone)
+	}
+	admin := reloaded.Users[reloaded.FindUser("admin")]
+	if got := string(admin.Extra["last_seen"]); got != `"2026-12-28T22:00:00Z"` {
+		t.Fatalf("user unknown field lost after write: %s", got)
+	}
+	if got := string(admin.TOTP); !strings.Contains(got, "aes256gcm:0123456789abcdef") {
+		t.Fatalf("encrypted TOTP secret lost after write: %s", got)
+	}
+	if got := string(reloaded.Extra["metadata"]); !strings.Contains(got, "upyard-0.1.0") {
+		t.Fatalf("document unknown field lost after write: %s", got)
+	}
+	ok, err := reloaded.VerifyCredentials("operator", "legacy-pass-b")
+	if err != nil || !ok {
+		t.Fatalf("operator password broken after write: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestMigrateCanonicalStoreFromCurrentReleaseIsNoop(t *testing.T) {
+	// A store written by Encode (current release, no timezone overrides) is
+	// already canonical: migration must not rewrite or back it up.
+	doc, err := NewSeedDocument("admin", fastHash(t, "pw"))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	encoded, err := Encode(doc)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	storePath := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(storePath, encoded, 0o600); err != nil {
+		t.Fatalf("write store: %v", err)
+	}
+	backupPath, migrated, err := Migrate(storePath, time.Now())
+	if err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	if migrated || backupPath != "" {
+		t.Fatalf("Migrate on canonical store = (%q, %v), want no-op", backupPath, migrated)
+	}
+}

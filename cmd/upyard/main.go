@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	_ "time/tzdata" // embedded IANA database: minimal images need no tzdata package
 
 	"golang.org/x/term"
 
@@ -130,18 +131,35 @@ Subcommands:
 }
 
 // newLogHandler returns a slog text handler that formats every time value as
-// RFC 3339 UTC with a trailing Z, so logs never depend on the container or
-// host local timezone. Sub-second precision is preserved when present.
-func newLogHandler(w io.Writer) *slog.TextHandler {
+// RFC 3339 with sub-second precision, so logs never depend on the container or
+// host local timezone. A nil or UTC loc keeps the historical RFC 3339 UTC
+// output with a trailing Z exactly; any other (validated IANA) location renders
+// the explicit numeric offset of that zone at the logged instant, so DST
+// transitions are visible as offset changes.
+func newLogHandler(w io.Writer, loc *time.Location) *slog.TextHandler {
+	if loc == nil {
+		loc = time.UTC
+	}
 	return slog.NewTextHandler(w, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if a.Value.Kind() == slog.KindTime {
-				a.Value = slog.StringValue(a.Value.Time().UTC().Format(time.RFC3339Nano))
+				a.Value = slog.StringValue(a.Value.Time().In(loc).Format(time.RFC3339Nano))
 			}
 			return a
 		},
 	})
+}
+
+// withLogTimezone rebuilds logger with the configured log time zone once the
+// config has been loaded. Unset or "UTC" log_timezone keeps the default UTC
+// (Z) handler byte-for-byte, so this is a no-op for existing configurations;
+// errors logged before the config loads already use the UTC handler.
+func withLogTimezone(w io.Writer, cfg *config.Config, logger *slog.Logger) *slog.Logger {
+	if cfg == nil || cfg.LogTimezoneLocation == nil || cfg.LogTimezoneLocation == time.UTC {
+		return logger
+	}
+	return slog.New(newLogHandler(w, cfg.LogTimezoneLocation))
 }
 
 func printAdminUsage(w io.Writer) {
@@ -230,7 +248,7 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 		return 2
 	}
 
-	logger := slog.New(newLogHandler(stderr))
+	logger := slog.New(newLogHandler(stderr, nil))
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
 		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
@@ -246,6 +264,7 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 		)
 		return 1
 	}
+	logger = withLogTimezone(stderr, cfg, logger)
 
 	if cfg.Auth.Mode != config.AuthModePassword {
 		logger.Error("admin recovery failed: password auth is not enabled",
@@ -490,7 +509,7 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		return 2
 	}
 
-	logger := slog.New(newLogHandler(stderr))
+	logger := slog.New(newLogHandler(stderr, nil))
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
 		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
@@ -506,6 +525,7 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 		)
 		return 1
 	}
+	logger = withLogTimezone(stderr, cfg, logger)
 
 	if cfg.Auth.Mode != config.AuthModePassword {
 		logger.Error("admin recovery failed: password auth is not enabled",
@@ -668,7 +688,7 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		return 2
 	}
 
-	logger := slog.New(newLogHandler(stderr))
+	logger := slog.New(newLogHandler(stderr, nil))
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
 		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
@@ -684,6 +704,7 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 		)
 		return 1
 	}
+	logger = withLogTimezone(stderr, cfg, logger)
 
 	if cfg.Auth.Mode != config.AuthModePassword {
 		logger.Error("admin recovery failed: password auth is not enabled",
@@ -910,7 +931,7 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		return 2
 	}
 
-	logger := slog.New(newLogHandler(stderr))
+	logger := slog.New(newLogHandler(stderr, nil))
 
 	var cfg *config.Config
 	var err error
@@ -943,6 +964,29 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 	if err != nil {
 		logger.Error("failed to load configuration", "error", err)
 		return 1
+	}
+	logger = withLogTimezone(stderr, cfg, logger)
+
+	// Normalize the auth store to the current additive schema before anything
+	// caches it. This is a no-op for fresh installs, auth modes without a
+	// store, and already-migrated stores (no rewrite, no backup); a legacy
+	// store is backed up (0600) first and rewritten atomically, and a backup
+	// failure aborts startup with the store untouched.
+	if cfg.Auth.StoreFile != "" {
+		backupPath, migrated, merr := authstore.Migrate(cfg.Auth.StoreFile, time.Now())
+		if merr != nil {
+			logger.Error("auth store migration failed",
+				slog.String("store_file", cfg.Auth.StoreFile),
+				slog.String("error", merr.Error()),
+			)
+			return 1
+		}
+		if migrated {
+			logger.Info("migrated auth store to current schema",
+				slog.String("store_file", cfg.Auth.StoreFile),
+				slog.String("backup", backupPath),
+			)
+		}
 	}
 
 	auditLogger, err := audit.New(audit.Options{
@@ -1148,7 +1192,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// Logs MUST go exclusively to stderr so stdout carries only newline-delimited JSON-RPC.
-	logger := slog.New(newLogHandler(stderr))
+	logger := slog.New(newLogHandler(stderr, nil))
 
 	cfgPath, err := config.ResolvePath(*configFlag)
 	if err != nil {
@@ -1160,6 +1204,26 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		logger.Error("failed to load configuration", slog.String("error", err.Error()))
 		return 1
+	}
+	logger = withLogTimezone(stderr, cfg, logger)
+
+	// Normalize the auth store to the current additive schema before anything
+	// caches it; a no-op unless an existing store needs it (see runServe).
+	if cfg.Auth.StoreFile != "" {
+		backupPath, migrated, merr := authstore.Migrate(cfg.Auth.StoreFile, time.Now())
+		if merr != nil {
+			logger.Error("auth store migration failed",
+				slog.String("store_file", cfg.Auth.StoreFile),
+				slog.String("error", merr.Error()),
+			)
+			return 1
+		}
+		if migrated {
+			logger.Info("migrated auth store to current schema",
+				slog.String("store_file", cfg.Auth.StoreFile),
+				slog.String("backup", backupPath),
+			)
+		}
 	}
 
 	metas, targets, clients, _, err := buildInstanceClients(cfg, logger)
@@ -1451,7 +1515,7 @@ func runCheck(args []string, out, diag io.Writer) int {
 			fmt.Fprintf(diag, "%s: %s\n", inst.Name, msg)
 		}
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(newLogHandler(io.Discard, nil))
 	metas, targets, clients, _, err := buildInstanceClients(cfg, logger)
 	if err != nil {
 		fmt.Fprintln(diag, "Cannot initialize clients. Check TLS CA files.")

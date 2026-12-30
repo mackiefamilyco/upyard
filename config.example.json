@@ -1,5 +1,6 @@
 {
   "listen_addr": "0.0.0.0:8080",
+  "timezone": "UTC",
   "poll_interval": "60s",
   "request_timeout": "10s",
   "history_length": 60,

@@ -25,6 +25,7 @@ import (
 	"github.com/mackiefamilyco/upyard/internal/authstore"
 	"github.com/mackiefamilyco/upyard/internal/httpclient"
 	"github.com/mackiefamilyco/upyard/internal/secret"
+	"github.com/mackiefamilyco/upyard/internal/tz"
 )
 
 const (
@@ -94,19 +95,23 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 
 // Config holds the validated runtime configuration for Upyard.
 type Config struct {
-	UpdateCheck    bool
-	ListenAddr     string
-	PublicURL      string
-	PollInterval   time.Duration
-	RequestTimeout time.Duration
-	CertExpiryDays int
-	HistoryLength  int
-	TLSCertFile    string
-	TLSKeyFile     string
-	Auth           AuthConfig
-	Audit          AuditConfig
-	MCP            MCPConfig
-	Instances      []InstanceConfig
+	UpdateCheck         bool
+	ListenAddr          string
+	PublicURL           string
+	Timezone            string         // display time zone: "UTC" or an IANA name
+	LogTimezone         string         // application log time zone: "UTC" or an IANA name
+	TimezoneLocation    *time.Location // parsed Timezone
+	LogTimezoneLocation *time.Location // parsed LogTimezone
+	PollInterval        time.Duration
+	RequestTimeout      time.Duration
+	CertExpiryDays      int
+	HistoryLength       int
+	TLSCertFile         string
+	TLSKeyFile          string
+	Auth                AuthConfig
+	Audit               AuditConfig
+	MCP                 MCPConfig
+	Instances           []InstanceConfig
 }
 
 // AuditConfig holds validated append-only audit log settings.
@@ -136,6 +141,8 @@ func (c *Config) AuditSnapshot() audit.ConfigSnapshot {
 		PasskeysLocalhost:  c.Auth.Passkeys.LocalhostOnly,
 		AuditRetentionDays: c.Audit.RetentionDays,
 		UpdateCheck:        c.UpdateCheck,
+		Timezone:           c.Timezone,
+		LogTimezone:        c.LogTimezone,
 		Instances:          make([]audit.InstanceSnapshot, 0, len(c.Instances)),
 	}
 	if v := c.Auth.StoreKey.Value(); v != "" {
@@ -230,6 +237,8 @@ type rawConfig struct {
 	UpdateCheck    bool                `json:"update_check"`
 	ListenAddr     *string             `json:"listen_addr"`
 	PublicURL      string              `json:"public_url"`
+	Timezone       *string             `json:"timezone"`
+	LogTimezone    *string             `json:"log_timezone"`
 	PollInterval   *Duration           `json:"poll_interval"`
 	RequestTimeout *Duration           `json:"request_timeout"`
 	CertExpiryDays *int                `json:"cert_expiry_days"`
@@ -385,6 +394,8 @@ func buildConfig(raw rawConfig, baseDir string, lookup func(string) (string, boo
 	cfg := &Config{
 		ListenAddr:     DefaultListenAddr,
 		UpdateCheck:    raw.UpdateCheck,
+		Timezone:       tz.UTC,
+		LogTimezone:    tz.UTC,
 		PollInterval:   DefaultPollInterval,
 		RequestTimeout: DefaultRequestTimeout,
 		CertExpiryDays: DefaultCertExpiryDays,
@@ -394,6 +405,31 @@ func buildConfig(raw rawConfig, baseDir string, lookup func(string) (string, boo
 			SessionTTL: DefaultSessionTTL,
 		},
 	}
+
+	if raw.Timezone != nil {
+		name, err := tz.Validate(*raw.Timezone)
+		if err != nil {
+			return nil, fmt.Errorf("timezone: %w", err)
+		}
+		cfg.Timezone = name
+	}
+	if raw.LogTimezone != nil {
+		name, err := tz.Validate(*raw.LogTimezone)
+		if err != nil {
+			return nil, fmt.Errorf("log_timezone: %w", err)
+		}
+		cfg.LogTimezone = name
+	}
+	displayLoc, err := tz.Load(cfg.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("timezone: %w", err)
+	}
+	cfg.TimezoneLocation = displayLoc
+	logLoc, err := tz.Load(cfg.LogTimezone)
+	if err != nil {
+		return nil, fmt.Errorf("log_timezone: %w", err)
+	}
+	cfg.LogTimezoneLocation = logLoc
 
 	if raw.ListenAddr != nil {
 		cfg.ListenAddr = strings.TrimSpace(*raw.ListenAddr)

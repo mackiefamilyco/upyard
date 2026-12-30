@@ -22,6 +22,7 @@ import (
 
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/secret"
+	"github.com/mackiefamilyco/upyard/internal/tz"
 )
 
 const (
@@ -62,8 +63,9 @@ type Document struct {
 }
 
 // User represents one account entry in the auth store.
-// Optional sections (Passkeys, TOTP, RecoveryCodes) may be omitted when
-// reading and are preserved along with any unknown fields in Extra on rewrite.
+// Optional sections (Passkeys, TOTP, RecoveryCodes, Timezone) may be omitted
+// when reading and are preserved along with any unknown fields in Extra on
+// rewrite.
 type User struct {
 	Username           string
 	Password           *PasswordCredential
@@ -71,7 +73,11 @@ type User struct {
 	Passkeys           json.RawMessage // JSON array (or omitted on read); WebAuthn passkeys
 	TOTP               json.RawMessage // JSON object or null (or omitted on read); TOTP 2FA
 	RecoveryCodes      json.RawMessage // JSON array (or omitted on read); hashed recovery codes
-	Extra              map[string]json.RawMessage
+	// Timezone is the optional per-user display time-zone override ("UTC" or a
+	// canonical IANA name such as "Europe/Berlin"); empty means the user
+	// inherits the instance display zone from the config.
+	Timezone string
+	Extra    map[string]json.RawMessage
 }
 
 // PasswordCredential holds a user's password hash metadata.
@@ -253,9 +259,23 @@ func parseUser(data []byte) (User, error) {
 		u.RecoveryCodes = cloneRaw(rcRaw)
 	}
 
+	if tzRaw, exists := rawMap["timezone"]; exists && !isJSONNull(tzRaw) {
+		var zone string
+		if err := json.Unmarshal(tzRaw, &zone); err != nil {
+			return User{}, fmt.Errorf("invalid \"timezone\" field: %w", err)
+		}
+		if zone != "" {
+			validated, err := tz.Validate(zone)
+			if err != nil {
+				return User{}, fmt.Errorf("invalid \"timezone\" field: %w", err)
+			}
+			u.Timezone = validated
+		}
+	}
+
 	for k, v := range rawMap {
 		switch k {
-		case "username", "password", "must_change_password", "passkeys", "totp", "recovery_codes":
+		case "username", "password", "must_change_password", "passkeys", "totp", "recovery_codes", "timezone":
 			continue
 		default:
 			if u.Extra == nil {
@@ -409,6 +429,12 @@ func encodeUser(u User) ([]byte, error) {
 	}
 
 	extraKeys := sortedKeys(u.Extra)
+	hasTimezone := strings.TrimSpace(u.Timezone) != ""
+	if hasTimezone {
+		if _, err := tz.Validate(u.Timezone); err != nil {
+			return nil, fmt.Errorf("invalid timezone: %w", err)
+		}
+	}
 
 	var buf bytes.Buffer
 	buf.WriteString("{\n")
@@ -419,7 +445,11 @@ func encodeUser(u User) ([]byte, error) {
 	}
 	writeKeyValue(&buf, "  ", "passkeys", pkFormatted, true)
 	writeKeyValue(&buf, "  ", "totp", totpFormatted, true)
-	writeKeyValue(&buf, "  ", "recovery_codes", rcFormatted, len(extraKeys) > 0)
+	writeKeyValue(&buf, "  ", "recovery_codes", rcFormatted, hasTimezone || len(extraKeys) > 0)
+	if hasTimezone {
+		zoneJSON, _ := json.Marshal(u.Timezone)
+		writeKeyValue(&buf, "  ", "timezone", zoneJSON, len(extraKeys) > 0)
+	}
 
 	for i, k := range extraKeys {
 		val, err := formatRaw(u.Extra[k], "  ")
@@ -514,6 +544,48 @@ func (d *Document) MustChangePassword(username string) bool {
 	return d.Users[idx].MustChangePassword
 }
 
+// UserTimezone returns the per-user display time-zone override for username
+// ("UTC" or a canonical IANA name such as "Europe/Berlin"). An empty string
+// means the user inherits the instance display zone from the config; it is
+// returned both for users without an override and (with ErrUserNotFound) for
+// unknown users so callers can distinguish the two cases.
+func (d *Document) UserTimezone(username string) (string, error) {
+	idx := d.FindUser(username)
+	if idx < 0 {
+		return "", fmt.Errorf("%w: %q", ErrUserNotFound, username)
+	}
+	return d.Users[idx].Timezone, nil
+}
+
+// SetUserTimezone stores a per-user display time-zone override, validating
+// that zone is "UTC" or a canonical IANA name. Only the named user's timezone
+// changes; passwords, passkeys, TOTP, recovery codes and every other user and
+// document field are untouched.
+func (d *Document) SetUserTimezone(username, zone string) error {
+	validated, err := tz.Validate(zone)
+	if err != nil {
+		return fmt.Errorf("invalid timezone: %w", err)
+	}
+	idx := d.FindUser(username)
+	if idx < 0 {
+		return fmt.Errorf("%w: %q", ErrUserNotFound, username)
+	}
+	d.Users[idx].Timezone = validated
+	return nil
+}
+
+// ClearUserTimezone removes the per-user display time-zone override so the
+// user falls back to the instance display zone. It is idempotent: clearing an
+// already-absent override succeeds and changes nothing.
+func (d *Document) ClearUserTimezone(username string) error {
+	idx := d.FindUser(username)
+	if idx < 0 {
+		return fmt.Errorf("%w: %q", ErrUserNotFound, username)
+	}
+	d.Users[idx].Timezone = ""
+	return nil
+}
+
 // VerifyCredentials checks username and password against the document in a way
 // that avoids revealing whether username exists via timing:
 //   - All usernames are compared using constant-time comparison over fixed-size
@@ -554,6 +626,22 @@ func LoadFile(path string) (*Document, error) {
 }
 
 func loadFileWithInfo(path string) (*Document, os.FileInfo, error) {
+	raw, info, err := readStoreFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	doc, err := Parse(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("auth store %q: %w", path, err)
+	}
+	return doc, info, nil
+}
+
+// readStoreFile opens path, requires a regular file with mode & 0077 == 0,
+// and reads it with the store size cap. It returns the exact bytes on disk
+// together with the file info so callers can compare or rewrite the file
+// safely.
+func readStoreFile(path string) ([]byte, os.FileInfo, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil, errors.New("auth store file path is empty")
 	}
@@ -584,12 +672,7 @@ func loadFileWithInfo(path string) (*Document, os.FileInfo, error) {
 	if len(raw) > maxStoreFileBytes {
 		return nil, nil, fmt.Errorf("auth store %q exceeds maximum size of %d bytes", path, maxStoreFileBytes)
 	}
-
-	doc, err := Parse(raw)
-	if err != nil {
-		return nil, nil, fmt.Errorf("auth store %q: %w", path, err)
-	}
-	return doc, info, nil
+	return raw, info, nil
 }
 
 // SaveFile atomically writes doc to path with mode 0600. If path already
@@ -682,6 +765,67 @@ func createBackupFile(srcPath string, now time.Time) (string, error) {
 		return "", fmt.Errorf("close backup file %q: %w", dstPath, err)
 	}
 	return dstPath, nil
+}
+
+// Migrate normalizes the auth store file at path to the current on-disk
+// schema in place, safely and idempotently. Schema additions are additive and
+// forward-compatible, so this never bumps the store version: every user,
+// password hash, passkey, TOTP secret, recovery code and unknown field is
+// preserved byte-for-byte semantically, and a store written by an older
+// release is rewritten only to add the new canonical layout (for example the
+// optional per-user "timezone" field or optional sections an older file did
+// not carry). Sessions live in server memory, not in the store, so none are
+// touched.
+//
+// Safety properties:
+//   - A missing path is a graceful no-op (fresh installs and auth modes
+//     without a store), reporting migrated == false and no error.
+//   - The store is only rewritten when the canonical encoding differs from
+//     the bytes on disk; otherwise nothing is written and no backup is made,
+//     so repeated migrations are no-ops.
+//   - Before rewriting an existing store, a private (0600) backup is written
+//     next to it. If the backup fails, the store is left untouched.
+//   - Writes are atomic (temp file + fsync + rename), and invalid or
+//     insecure-permission stores are refused without modification.
+//
+// Rollback: stop Upyard and copy the returned backupPath over path (preserving
+// mode 0600), or restore the whole data directory from a pre-upgrade backup.
+func Migrate(path string, now time.Time) (backupPath string, migrated bool, err error) {
+	if strings.TrimSpace(path) == "" {
+		return "", false, errors.New("auth store file path is empty")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	raw, _, err := readStoreFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	doc, err := Parse(raw)
+	if err != nil {
+		return "", false, fmt.Errorf("auth store %q: %w", path, err)
+	}
+	encoded, err := Encode(doc)
+	if err != nil {
+		return "", false, err
+	}
+	if bytes.Equal(encoded, raw) {
+		return "", false, nil
+	}
+
+	// The store needs normalizing: back up the exact on-disk bytes first. If
+	// the backup fails, the store must not be modified.
+	backupPath, err = createBackupFile(path, now)
+	if err != nil {
+		return "", false, err
+	}
+	if err := writeAtomic0600(path, encoded); err != nil {
+		return backupPath, false, err
+	}
+	return backupPath, true, nil
 }
 
 func writeAtomic0600(targetPath string, data []byte) error {

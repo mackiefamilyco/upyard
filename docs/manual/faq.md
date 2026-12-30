@@ -25,7 +25,7 @@ Only in memory: `history_length` samples per monitor (default 60) for the heartb
 Sessions are in-memory. The Argon2id password hash (and optionally the versioned auth store with passkeys, TOTP, and recovery codes) lives in mode-`0600` files you control. Session TTL defaults to 12 hours.
 
 **Can I change the time zone of the UI or logs?**
-No — Upyard stores, compares, and displays times in UTC everywhere. See [Time zones](time-zones.md).
+Yes, within limits: set the top-level `timezone` (instance display zone) and/or `log_timezone` (application log zone) to an IANA name such as `Europe/Berlin`. Times are still stored and compared in UTC, and the audit log always stays UTC. See [Time zones](time-zones.md).
 
 **Can I run Upyard behind my corporate HTTP proxy?**
 No — outbound polling ignores `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` by design and connects directly to each Uptime Kuma origin.

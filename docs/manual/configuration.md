@@ -25,6 +25,8 @@ Several fields can be overridden without editing the file (handy for containers)
 | `cert_expiry_days` | `14` | Certificate warning window (1–3650 days). |
 | `history_length` | `60` | In-memory status samples kept per monitor (1–10000). Nothing is written to disk. |
 | `update_check` | `false` | Opt-in check for newer releases; see [Update checks & upgrades](upgrades.md). |
+| `timezone` | `UTC` | Instance display zone: `UTC` or a valid IANA name only. See [Time zones](time-zones.md). |
+| `log_timezone` | unset (`UTC`) | Application log zone; unset/`UTC` keeps RFC 3339 `Z`, otherwise RFC 3339 with the zone's numeric offset. The audit log always stays UTC. |
 | `tls_cert_file` / `tls_key_file` | empty | Optional native HTTPS for the dashboard itself. |
 | `audit` | stderr only | Set `audit.file` to retain security events (retention floor 90 days). |
 | `mcp` | disabled | Optional read-only MCP over HTTP. See the [MCP guide](../mcp.md). |

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mackiefamilyco/upyard/internal/audit"
 	"github.com/mackiefamilyco/upyard/internal/auth"
 	"github.com/mackiefamilyco/upyard/internal/authstore"
 	"github.com/mackiefamilyco/upyard/internal/secret"
@@ -1257,6 +1258,109 @@ func TestValidateCAFileSafety(t *testing.T) {
 		}
 		if err := validateCAFile(p); err == nil || !strings.Contains(err.Error(), "regular file") {
 			t.Fatalf("validateCAFile(fifo) = %v, want regular-file refusal", err)
+		}
+	})
+}
+
+func TestTimeZoneConfig(t *testing.T) {
+	lookup := func(string) (string, bool) { return "uk2_test_secret", true }
+	instance := `"instances":[{"name":"k1","url":"https://kuma.example.com","api_key_env":"K1_KEY"}]`
+
+	t.Run("defaults to UTC", func(t *testing.T) {
+		cfg, err := LoadBytes([]byte(`{`+instance+`}`), "", lookup)
+		if err != nil {
+			t.Fatalf("LoadBytes: %v", err)
+		}
+		if cfg.Timezone != "UTC" || cfg.LogTimezone != "UTC" {
+			t.Fatalf("defaults: Timezone=%q LogTimezone=%q, want UTC/UTC", cfg.Timezone, cfg.LogTimezone)
+		}
+		if cfg.TimezoneLocation != time.UTC || cfg.LogTimezoneLocation != time.UTC {
+			t.Fatalf("default locations = %v/%v, want time.UTC", cfg.TimezoneLocation, cfg.LogTimezoneLocation)
+		}
+	})
+
+	t.Run("null means unset", func(t *testing.T) {
+		cfg, err := LoadBytes([]byte(`{"timezone":null,"log_timezone":null,`+instance+`}`), "", lookup)
+		if err != nil {
+			t.Fatalf("LoadBytes: %v", err)
+		}
+		if cfg.Timezone != "UTC" || cfg.LogTimezone != "UTC" {
+			t.Fatalf("null fields: Timezone=%q LogTimezone=%q, want UTC/UTC", cfg.Timezone, cfg.LogTimezone)
+		}
+	})
+
+	t.Run("valid IANA names", func(t *testing.T) {
+		cfg, err := LoadBytes([]byte(`{"timezone":"Europe/Berlin","log_timezone":"America/New_York",`+instance+`}`), "", lookup)
+		if err != nil {
+			t.Fatalf("LoadBytes: %v", err)
+		}
+		if cfg.Timezone != "Europe/Berlin" || cfg.LogTimezone != "America/New_York" {
+			t.Fatalf("Timezone=%q LogTimezone=%q", cfg.Timezone, cfg.LogTimezone)
+		}
+		if cfg.TimezoneLocation == time.UTC || cfg.LogTimezoneLocation == time.UTC {
+			t.Fatal("IANA names must not resolve to time.UTC locations")
+		}
+		// DST sanity: Berlin is +1 in January, +2 in July.
+		if _, off := time.Date(2026, 1, 15, 0, 0, 0, 0, cfg.TimezoneLocation).Zone(); off != 3600 {
+			t.Errorf("Berlin January offset = %d, want 3600", off)
+		}
+		if _, off := time.Date(2026, 7, 15, 0, 0, 0, 0, cfg.TimezoneLocation).Zone(); off != 7200 {
+			t.Errorf("Berlin July offset = %d, want 7200", off)
+		}
+	})
+
+	t.Run("rejected values", func(t *testing.T) {
+		cases := []struct {
+			json    string
+			wantErr string
+		}{
+			{`{"timezone":"Local"}`, "timezone"},
+			{`{"timezone":"local"}`, "timezone"},
+			{`{"timezone":"CET"}`, "timezone"},
+			{`{"timezone":"EST"}`, "timezone"},
+			{`{"timezone":"GMT"}`, "timezone"},
+			{`{"timezone":"+02:00"}`, "timezone"},
+			{`{"timezone":"-0500"}`, "timezone"},
+			{`{"timezone":""}`, "timezone"},
+			{`{"timezone":"Nope/Nowhere"}`, "timezone"},
+			{`{"timezone":"Europe//Berlin"}`, "timezone"},
+			{`{"log_timezone":"Local"}`, "log_timezone"},
+			{`{"log_timezone":"CET"}`, "log_timezone"},
+			{`{"log_timezone":"+02:00"}`, "log_timezone"},
+			{`{"log_timezone":""}`, "log_timezone"},
+			{`{"log_timezone":"Nope/Nowhere"}`, "log_timezone"},
+		}
+		for _, tc := range cases {
+			_, err := LoadBytes([]byte(tc.json+`,`+instance+`}`), "", lookup)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("LoadBytes(%s) err = %v, want %q rejection", tc.json, err, tc.wantErr)
+			}
+		}
+	})
+
+	t.Run("audit snapshot carries zones", func(t *testing.T) {
+		cfg, err := LoadBytes([]byte(`{"timezone":"Europe/Berlin","log_timezone":"UTC",`+instance+`}`), "", lookup)
+		if err != nil {
+			t.Fatalf("LoadBytes: %v", err)
+		}
+		snap := cfg.AuditSnapshot()
+		if snap.Timezone != "Europe/Berlin" || snap.LogTimezone != "UTC" {
+			t.Fatalf("snapshot zones = %q/%q", snap.Timezone, snap.LogTimezone)
+		}
+		prev := cfg.AuditSnapshot()
+		if diff := audit.DiffConfig(prev, snap); len(diff) != 0 {
+			t.Fatalf("self diff = %v, want empty", diff)
+		}
+		other, err := LoadBytes([]byte(`{"timezone":"UTC","log_timezone":"America/New_York",`+instance+`}`), "", lookup)
+		if err != nil {
+			t.Fatalf("LoadBytes: %v", err)
+		}
+		diff := audit.DiffConfig(prev, other.AuditSnapshot())
+		if diff["timezone"].(map[string]string)["to"] != "UTC" {
+			t.Fatalf("diff timezone = %v", diff["timezone"])
+		}
+		if diff["log_timezone"].(map[string]string)["to"] != "America/New_York" {
+			t.Fatalf("diff log_timezone = %v", diff["log_timezone"])
 		}
 	})
 }

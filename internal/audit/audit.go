@@ -165,6 +165,8 @@ type ConfigSnapshot struct {
 	PasskeysLocalhost  bool               `json:"passkeys_localhost_only,omitempty"`
 	AuditRetentionDays int                `json:"audit_retention_days"`
 	UpdateCheck        bool               `json:"update_check"`
+	Timezone           string             `json:"timezone"`
+	LogTimezone        string             `json:"log_timezone"`
 	Instances          []InstanceSnapshot `json:"instances"`
 }
 
@@ -215,6 +217,12 @@ func DiffConfig(prev, cur ConfigSnapshot) map[string]any {
 	}
 	if prev.AuditRetentionDays != cur.AuditRetentionDays {
 		diff["audit_retention_days"] = map[string]int{"from": prev.AuditRetentionDays, "to": cur.AuditRetentionDays}
+	}
+	if prev.Timezone != cur.Timezone {
+		diff["timezone"] = map[string]string{"from": prev.Timezone, "to": cur.Timezone}
+	}
+	if prev.LogTimezone != cur.LogTimezone {
+		diff["log_timezone"] = map[string]string{"from": prev.LogTimezone, "to": cur.LogTimezone}
 	}
 
 	prevInst := make(map[string]InstanceSnapshot, len(prev.Instances))
