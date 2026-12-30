@@ -29,6 +29,7 @@ In Release 0, password authentication supports two file-backed formats:
 2. **Legacy hash file (`auth.password_hash_file`)** — A single-line Argon2id PHC hash file with mode `0600` paired with `auth.username` (default `"admin"`).
 
 Before rewriting either file, Upyard:
+- Refuses symlinks for both `auth.store_file` and `auth.password_hash_file` (replace the symlink with a regular mode-`0600` file owned by the service user, or point `config.json` at the real file).
 - Holds an exclusive advisory lock (`flock`) across the backup and atomic replacement (warning and continuing with the unchanged-before-rename check on filesystems where advisory locking is unsupported).
 - Copies the existing file to `<file>.bak-<YYYYMMDDTHHMMSSZ>` with mode `0600`, fsyncs the backup and its directory before replacing the store.
 - Verifies that `auth.store_file` was not modified, created, or removed by another writer since the admin command originally read it (for example while `reset-password` waited for stdin), refusing to overwrite concurrent changes.

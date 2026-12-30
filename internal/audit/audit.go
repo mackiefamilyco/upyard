@@ -187,6 +187,17 @@ func DigestSecret(domain, value string) string {
 	return "sha256:" + hex.EncodeToString(sum[:8])
 }
 
+// normalizeSnapshotTimezone treats an empty timezone field (as found in audit
+// snapshots written before timezone and log_timezone were added) as "UTC" so
+// the first startup after upgrading does not emit a spurious config_changed
+// diff while keeping existing audit log data untouched.
+func normalizeSnapshotTimezone(zone string) string {
+	if strings.TrimSpace(zone) == "" {
+		return "UTC"
+	}
+	return zone
+}
+
 // DiffConfig compares two ConfigSnapshots and returns a secret-free summary of
 // differences (empty map if identical).
 func DiffConfig(prev, cur ConfigSnapshot) map[string]any {
@@ -219,11 +230,11 @@ func DiffConfig(prev, cur ConfigSnapshot) map[string]any {
 	if prev.AuditRetentionDays != cur.AuditRetentionDays {
 		diff["audit_retention_days"] = map[string]int{"from": prev.AuditRetentionDays, "to": cur.AuditRetentionDays}
 	}
-	if prev.Timezone != cur.Timezone {
-		diff["timezone"] = map[string]string{"from": prev.Timezone, "to": cur.Timezone}
+	if prevTZ, curTZ := normalizeSnapshotTimezone(prev.Timezone), normalizeSnapshotTimezone(cur.Timezone); prevTZ != curTZ {
+		diff["timezone"] = map[string]string{"from": prevTZ, "to": curTZ}
 	}
-	if prev.LogTimezone != cur.LogTimezone {
-		diff["log_timezone"] = map[string]string{"from": prev.LogTimezone, "to": cur.LogTimezone}
+	if prevLogTZ, curLogTZ := normalizeSnapshotTimezone(prev.LogTimezone), normalizeSnapshotTimezone(cur.LogTimezone); prevLogTZ != curLogTZ {
+		diff["log_timezone"] = map[string]string{"from": prevLogTZ, "to": curLogTZ}
 	}
 
 	prevInst := make(map[string]InstanceSnapshot, len(prev.Instances))

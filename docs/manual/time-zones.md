@@ -17,8 +17,11 @@ application logs are *stamped*.
   `time=2026-01-15T07:00:00-05:00 msg=...` for `America/New_York`. Because the
   offset is computed per instant, DST transitions appear as offset changes, and
   every time value carried in structured log attributes is rendered the same
-  way. All subcommands initialize logging identically; errors emitted before
-  the config is loaded already use the default UTC format.
+  way. `log_timezone` applies to `serve`, `mcp`, and the three `admin`
+  recovery commands (`reset-password`, `remove-passkeys`, `disable-2fa`), with
+  errors emitted before the config is loaded already using the default UTC
+  format; `check` discards its structured logs, and `init` and `healthcheck`
+  do not emit structured logs or apply `log_timezone`.
 - **Audit log.** The append-only audit log is always kept in UTC regardless of
   `log_timezone`: it is a security record meant for correlation across
   systems, so it never shifts with display preferences.
