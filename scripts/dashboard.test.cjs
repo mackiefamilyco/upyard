@@ -526,3 +526,10 @@ function testNarrowStaleRuleOrder() {
   assert.ok(narrow > css.indexOf("\n.uptime-stale-note {"));
 }
 testNarrowStaleRuleOrder();
+
+// display rules on .btn/.filter-field must not defeat the hidden attribute.
+function testHiddenRuleWins() {
+  const css = fs.readFileSync(__dirname + "/../web/static/style.css", "utf8");
+  assert.match(css, /\n\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+}
+testHiddenRuleWins();
