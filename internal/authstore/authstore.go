@@ -74,7 +74,7 @@ func isReadOnlyError(err error) bool {
 // passes through unchanged.
 func markReadOnly(err error) error {
 	if err != nil && isReadOnlyError(err) {
-		return fmt.Errorf("%w: %v", ErrReadOnlyStore, err)
+		return fmt.Errorf("%w: %w", ErrReadOnlyStore, err)
 	}
 	return err
 }

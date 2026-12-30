@@ -19,23 +19,30 @@ import (
 // TestMarkReadOnlyClassifiesEROFS exercises the read-only classification with
 // a real EROFS errno (no read-only mount and no non-root user required):
 // write/backup failures from a read-only filesystem or write-permission
-// denial are wrapped with ErrReadOnlyStore, while unrelated errors and read
-// failures stay fatal and unwrapped.
+// denial are wrapped with ErrReadOnlyStore, while unrelated errors stay
+// unchanged. Read permission errors on the store itself never call
+// markReadOnly and stay fatal (see TestMigrateUnreadableStoreIsFatalNotReadOnly).
 func TestMarkReadOnlyClassifiesEROFS(t *testing.T) {
 	erofs := &os.PathError{Op: "open", Path: "/data/auth.json.bak-1", Err: syscall.EROFS}
+	renameEROFS := &os.LinkError{Op: "rename", Old: "/data/.upyard-auth-1.tmp", New: "/data/auth.json", Err: syscall.EROFS}
 	eacces := &os.PathError{Op: "open", Path: "/data/auth.json.bak-1", Err: syscall.EACCES}
-	eperm := &os.PathError{Op: "rename", Path: "/data/auth.json", Err: syscall.EPERM}
+	eperm := &os.LinkError{Op: "rename", Old: "/data/.upyard-auth-1.tmp", New: "/data/auth.json", Err: syscall.EPERM}
 
 	readOnly := []error{
 		erofs,
+		renameEROFS,
 		fmt.Errorf("create backup file: %w", erofs),
 		fmt.Errorf("outer: %w", fmt.Errorf("rename temp file: %w", eperm)),
 		eacces,
 		eperm,
 	}
 	for _, err := range readOnly {
-		if got := markReadOnly(err); !errors.Is(got, ErrReadOnlyStore) {
+		got := markReadOnly(err)
+		if !errors.Is(got, ErrReadOnlyStore) {
 			t.Errorf("markReadOnly(%v) = %v, want wrap of ErrReadOnlyStore", err, got)
+		}
+		if !errors.Is(got, err) {
+			t.Errorf("markReadOnly(%v) = %v, want underlying error preserved", err, got)
 		}
 	}
 
@@ -43,18 +50,21 @@ func TestMarkReadOnlyClassifiesEROFS(t *testing.T) {
 		nil,
 		&os.PathError{Op: "write", Path: "/data/auth.json", Err: syscall.ENOSPC},
 		&os.PathError{Op: "open", Path: "/data/auth.json", Err: syscall.ELOOP},
-		&os.PathError{Op: "open", Path: "/data/auth.json", Err: syscall.EACCES}, // read failure must stay fatal
+		&os.PathError{Op: "write", Path: "/data/auth.json", Err: syscall.EIO},
+		ErrStoreChanged,
+		fs.ErrNotExist,
 		errors.New("parse auth store JSON: unexpected input"),
 	}
 	for _, err := range notReadOnly {
-		if got := markReadOnly(err); !errors.Is(got, err) {
+		got := markReadOnly(err)
+		if got != err || errors.Is(got, ErrReadOnlyStore) {
 			t.Errorf("markReadOnly(%v) = %v, want error unchanged", err, got)
 		}
 	}
 	if got := markReadOnly(nil); got != nil {
 		t.Errorf("markReadOnly(nil) = %v, want nil", got)
 	}
-	if isReadOnlyError(fmt.Errorf("wrap: %w", &os.PathError{Op: "rename", Path: "x", Err: syscall.EROFS})) != true {
+	if isReadOnlyError(fmt.Errorf("wrap: %w", &os.LinkError{Op: "rename", Old: "a", New: "b", Err: syscall.EROFS})) != true {
 		t.Error("isReadOnlyError(nested EROFS) = false, want true")
 	}
 	if isReadOnlyError(&os.PathError{Op: "open", Path: "x", Err: syscall.ENOSPC}) {
@@ -80,6 +90,26 @@ func writeSeedStore(t *testing.T, dir, username, password string) string {
 		t.Fatalf("write store: %v", err)
 	}
 	return path
+}
+
+func writeLegacySeedStore(t *testing.T, dir, username, password string) (string, []byte) {
+	t.Helper()
+	doc, err := NewSeedDocument(username, fastHash(t, password))
+	if err != nil {
+		t.Fatalf("NewSeedDocument: %v", err)
+	}
+	legacy := preReleaseBytes(t, doc)
+	if bytes.Contains(legacy, []byte(`"timezone"`)) {
+		t.Fatalf("legacy fixture unexpectedly contains timezone marker:\n%s", legacy)
+	}
+	if _, err := Parse(legacy); err != nil {
+		t.Fatalf("legacy fixture does not parse: %v\n%s", err, legacy)
+	}
+	path := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatalf("write legacy store: %v", err)
+	}
+	return path, legacy
 }
 
 // TestMigrateRefusesSymlinkStore: reads must not follow a symlinked store, and
@@ -217,20 +247,8 @@ func TestWriteAtomicRefusesConcurrentModification(t *testing.T) {
 // exclusive lock itself.
 func TestMigrateBlocksOnExternalFlock(t *testing.T) {
 	dir := t.TempDir()
-	path := writeSeedStore(t, dir, "admin", "flock-pass")
-
 	// Make the store unmigrated so Migrate has work to do after waiting.
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := bytes.Replace(raw, []byte(`"timezone": ""`), nil, 1)
-	if bytes.Equal(legacy, raw) {
-		t.Fatal("fixture store lacks the explicit timezone marker")
-	}
-	if err := os.WriteFile(path, legacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, _ := writeLegacySeedStore(t, dir, "admin", "flock-pass")
 
 	holder, err := os.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
@@ -281,15 +299,7 @@ func TestMigrateBackupFailureIsReadOnlyStore(t *testing.T) {
 		t.Skip("requires non-root: a root user can write despite mode 0500")
 	}
 	dir := t.TempDir()
-	path := writeSeedStore(t, dir, "admin", "readonly-pass")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := bytes.Replace(raw, []byte(`"timezone": ""`), nil, 1)
-	if err := os.WriteFile(path, legacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path, legacy := writeLegacySeedStore(t, dir, "admin", "readonly-pass")
 
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
@@ -320,27 +330,51 @@ func TestMigrateBackupFailureIsReadOnlyStore(t *testing.T) {
 
 // TestMigrateUnreadableStoreIsFatalNotReadOnly: a *read* permission problem on
 // the store itself must not be misreported as a read-only store — it stays a
-// fatal error so the real access problem is visible.
+// fatal error in both Migrate and Reloader.Update so the real access problem
+// is visible.
 func TestMigrateUnreadableStoreIsFatalNotReadOnly(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires non-root: a root user can read despite mode 0000")
 	}
 	dir := t.TempDir()
 	path := writeSeedStore(t, dir, "admin", "unreadable-pass")
+	r, err := NewReloader(path, "", "admin", secret.Secret{})
+	if err != nil {
+		t.Fatalf("NewReloader: %v", err)
+	}
 	if err := os.Chmod(path, 0o000); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 
-	_, _, err := Migrate(path, time.Now())
+	_, _, err = Migrate(path, time.Now())
 	if err == nil {
 		t.Fatal("Migrate succeeded on an unreadable store")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Migrate error = %v, want permission error", err)
 	}
 	if errors.Is(err, ErrReadOnlyStore) {
 		t.Errorf("read permission error misclassified as read-only: %v", err)
 	}
 	if strings.Contains(err.Error(), "read-only") {
 		t.Errorf("read error mentions read-only: %v", err)
+	}
+
+	_, _, err = r.Update(time.Now(), func(doc *Document) error {
+		return doc.SetUserTimezone("admin", "UTC")
+	})
+	if err == nil {
+		t.Fatal("Update succeeded on an unreadable store")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Update error = %v, want permission error", err)
+	}
+	if errors.Is(err, ErrReadOnlyStore) {
+		t.Errorf("Update read permission error misclassified as read-only: %v", err)
+	}
+	if strings.Contains(err.Error(), "read-only") {
+		t.Errorf("Update read error mentions read-only: %v", err)
 	}
 }
 
