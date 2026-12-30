@@ -97,14 +97,14 @@
       <label class="filter-field" for="monitor-search"><span class="filter-field-label">Search monitors</span>
         <input class="form-input filter-input" id="monitor-search" name="q" type="search" value="{{.SearchQuery}}" maxlength="100" autocomplete="off">
       </label>
-      {{if .AllTags}}<label class="filter-field" for="monitor-tag-filter"><span class="filter-field-label">Tag</span>
+      <label class="filter-field" id="monitor-tag-field" for="monitor-tag-filter"{{if not .TagOptions}} hidden{{end}}><span class="filter-field-label">Tag</span>
         <select class="form-input filter-input" id="monitor-tag-filter" name="tag">
           <option value="">All tags</option>
-          {{- range .AllTags}}
+          {{- range .TagOptions}}
           <option value="{{.}}"{{if eq $.SearchTag .}} selected{{end}}>{{.}}</option>
           {{- end}}
         </select>
-      </label>{{end}}
+      </label>
       <button type="submit" class="btn filter-apply">Apply filters</button>
       <a class="btn" id="clear-monitor-filters" href="{{.HrefClearFilters .SelectedInstance .DownOnly}}"{{if not (or .SearchQuery .SearchTag)}} hidden{{end}}>Clear filters</a>
     </form>{{end}}
@@ -117,7 +117,7 @@
     {{end}}
     <div class="monitor-cards" id="monitor-cards">
       {{- if not .Monitors}}
-      <div class="panel empty-state">{{template "empty-monitors" .}}</div>
+      <div class="panel empty-state"{{if or .SearchQuery .SearchTag}} role="status"{{end}}>{{template "empty-monitors" .}}</div>
       {{- else}}
       {{- range .Monitors}}
       <article class="monitor-card" data-instance="{{.Instance}}">
@@ -134,11 +134,11 @@
           <dt>Response</dt>
           <dd class="num">{{.ResponseTimeDisplay}}</dd>
           <dt>24h uptime</dt>
-          <dd class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 24 hours{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime24hDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
+          <dd class="num{{if .Uptime24hLastKnown}} uptime-stale{{end}}" title="Uptime over the last 24 hours{{if .Uptime24hLastKnown}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime24hDisplay}}{{if .Uptime24hLastKnown}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
           <dt>30d uptime</dt>
-          <dd class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 30 days{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime30dDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
+          <dd class="num{{if .Uptime30dLastKnown}} uptime-stale{{end}}" title="Uptime over the last 30 days{{if .Uptime30dLastKnown}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime30dDisplay}}{{if .Uptime30dLastKnown}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
           <dt>365d uptime</dt>
-          <dd class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 365 days{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime365dDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
+          <dd class="num{{if .Uptime365dLastKnown}} uptime-stale{{end}}" title="Uptime over the last 365 days{{if .Uptime365dLastKnown}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime365dDisplay}}{{if .Uptime365dLastKnown}} <span class="uptime-stale-note">(last known)</span>{{end}}</dd>
           <dt>Cert expiry</dt>
           <dd class="num">{{.CertExpiryDisplay}}</dd>
           <dt>Target</dt>
@@ -193,7 +193,7 @@
             <td>{{template "monitor-instance" .}}</td>
             <td>{{if .Type}}{{.Type}}{{else}}—{{end}}</td>
             <td class="num">{{.ResponseTimeDisplay}}</td>
-            <td class="num{{if .UptimeStale}} uptime-stale{{end}}" title="Uptime over the last 24 hours{{if .UptimeStale}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime24hDisplay}}{{if .UptimeStale}} <span class="uptime-stale-note">(last known)</span>{{end}}</td>
+            <td class="num{{if .Uptime24hLastKnown}} uptime-stale{{end}}" title="Uptime over the last 24 hours{{if .Uptime24hLastKnown}}; last known value from before the instance became unreachable or stale{{end}}">{{.Uptime24hDisplay}}{{if .Uptime24hLastKnown}} <span class="uptime-stale-note">(last known)</span>{{end}}</td>
             <td class="num">{{.CertExpiryDisplay}}</td>
             <td>
               {{- if .SafeURL}}

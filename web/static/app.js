@@ -249,10 +249,11 @@
   function renderUptimeInto(el, monitor, field, title) {
     var display = uptimeDisplay(monitor, field);
     el.textContent = display;
+    var lastKnown = display !== "unavailable" && monitor.uptime_stale === true;
     if (el.setAttribute) {
-      el.setAttribute("title", title);
+      el.setAttribute("title", lastKnown ? title + "; last known value from before the instance became unreachable or stale" : title);
     }
-    if (display !== "unavailable" && monitor.uptime_stale === true) {
+    if (lastKnown) {
       el.className = el.className ? el.className + " uptime-stale" : "uptime-stale";
       el.appendChild(document.createTextNode(" "));
       var note = document.createElement("span");
@@ -400,9 +401,12 @@
 
   function clampFilterText(value, max) {
     var s = String(value == null ? "" : value);
-    s = s.replace(/[\u0000-\u001F\u007F]/g, "").trim();
-    if (s.length > max) {
-      s = s.slice(0, max);
+    // Mirror the server: drop control (Cc) and format (Cf) characters, trim,
+    // then cap by code points rather than UTF-16 units.
+    s = s.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
+    var points = Array.from(s);
+    if (points.length > max) {
+      s = points.slice(0, max).join("");
     }
     return s;
   }
@@ -467,50 +471,69 @@
     }
   }
 
+  var FILTER_EMPTY_TEXT = "No monitors match the current filters. ";
+
   function makeClearFiltersButton() {
     var clear = document.createElement("button");
     clear.type = "button";
     clear.className = "btn";
-    clear.textContent = "Clear filters";
+    clear.textContent = "Clear search and tag filters";
     clear.addEventListener("click", clearMonitorFilters);
     return clear;
   }
 
+  // The empty-state elements are created once and kept in place across
+  // refreshes (renderMonitor* leave them alone) so the clear control keeps
+  // keyboard focus; they are only removed when the filters match again.
   function setFilterEmptyState(anyMatch) {
     var show = monitorFiltersActive() && lastMonitorCount > 0 && !anyMatch;
     var cardsBox = document.getElementById("monitor-cards");
     if (cardsBox) {
-      if (filterEmptyPanel && filterEmptyPanel.parentNode) {
-        filterEmptyPanel.parentNode.removeChild(filterEmptyPanel);
-      }
-      filterEmptyPanel = null;
-      if (show) {
+      if (show && !(filterEmptyPanel && filterEmptyPanel.parentNode === cardsBox)) {
         var panel = document.createElement("div");
         panel.className = "panel empty-state";
         panel.id = "filter-empty";
-        panel.textContent = "No monitors match the current filters. ";
+        panel.setAttribute("role", "status");
+        panel.textContent = FILTER_EMPTY_TEXT;
         panel.appendChild(makeClearFiltersButton());
         cardsBox.appendChild(panel);
         filterEmptyPanel = panel;
+      } else if (!show && filterEmptyPanel) {
+        if (filterEmptyPanel.parentNode) {
+          filterEmptyPanel.parentNode.removeChild(filterEmptyPanel);
+        }
+        filterEmptyPanel = null;
       }
     }
     var tbody = document.getElementById("monitor-table-body");
     if (tbody) {
-      if (filterEmptyRow && filterEmptyRow.parentNode) {
-        filterEmptyRow.parentNode.removeChild(filterEmptyRow);
-      }
-      filterEmptyRow = null;
-      if (show) {
+      if (show && !(filterEmptyRow && filterEmptyRow.parentNode === tbody)) {
         var tr = document.createElement("tr");
         tr.id = "filter-empty-row";
         var td = document.createElement("td");
         td.colSpan = 9;
         td.className = "empty-state";
-        td.textContent = "No monitors match the current filters. ";
+        td.setAttribute("role", "status");
+        td.textContent = FILTER_EMPTY_TEXT;
         td.appendChild(makeClearFiltersButton());
         tr.appendChild(td);
         tbody.appendChild(tr);
         filterEmptyRow = tr;
+      } else if (!show && filterEmptyRow) {
+        if (filterEmptyRow.parentNode) {
+          filterEmptyRow.parentNode.removeChild(filterEmptyRow);
+        }
+        filterEmptyRow = null;
+      }
+    }
+  }
+
+  // Remove everything in container except the persistent filter-empty node.
+  function clearExcept(container, keep) {
+    var kids = Array.prototype.slice.call(container.children || []);
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i] !== keep) {
+        container.removeChild(kids[i]);
       }
     }
   }
@@ -575,17 +598,52 @@
     applyRowVisibility();
   }
 
-  function tagOptionExists(selectEl, value) {
-    var opts = selectEl.options;
-    if (!opts) {
-      return false;
+  // Rebuild the tag <select> from the latest tag list. The current selection
+  // is preserved; when it no longer matches any monitor it stays listed (and
+  // selected) so the user can see why nothing matches, as the server does.
+  // Tag text is only ever assigned as text/value, never as HTML.
+  function updateTagOptions(tags) {
+    var selectEl = document.getElementById("monitor-tag-filter");
+    if (!selectEl || typeof selectEl.appendChild !== "function") {
+      return;
     }
-    for (var i = 0; i < opts.length; i++) {
-      if (opts[i].value === value) {
-        return true;
+    var list = Array.isArray(tags) ? tags.filter(function (t) { return typeof t === "string" && t !== ""; }) : [];
+    if (monitorFilter.tag !== "" && list.indexOf(monitorFilter.tag) === -1) {
+      list.push(monitorFilter.tag);
+    }
+    if (selectEl.options && selectEl.options.length === list.length + 1) {
+      var unchanged = true;
+      for (var j = 0; j < list.length; j++) {
+        if (selectEl.options[j + 1].value !== list[j]) { unchanged = false; break; }
+      }
+      if (unchanged) {
+        selectEl.value = monitorFilter.tag;
+        setTagFieldHidden(list.length === 0);
+        return;
       }
     }
-    return false;
+    while (selectEl.firstChild) {
+      selectEl.removeChild(selectEl.firstChild);
+    }
+    var all = document.createElement("option");
+    all.value = "";
+    all.textContent = "All tags";
+    selectEl.appendChild(all);
+    list.forEach(function (tag) {
+      var opt = document.createElement("option");
+      opt.value = tag;
+      opt.textContent = tag;
+      selectEl.appendChild(opt);
+    });
+    selectEl.value = monitorFilter.tag;
+    setTagFieldHidden(list.length === 0);
+  }
+
+  function setTagFieldHidden(hidden) {
+    var field = document.getElementById("monitor-tag-field");
+    if (field) {
+      field.hidden = hidden;
+    }
   }
 
   function initMonitorFilters() {
@@ -597,23 +655,26 @@
     try {
       params = new URLSearchParams(window.location.search);
     } catch (_) {}
-    if (params) {
-      monitorFilter.query = clampFilterText(params.get("q") || "", 100);
-      monitorFilter.tag = clampFilterText(params.get("tag") || "", 200);
-    }
     var searchEl = document.getElementById("monitor-search");
-    if (searchEl) {
-      searchEl.value = monitorFilter.query;
-      searchEl.addEventListener("input", onMonitorFilterInput);
-    }
     var tagEl = document.getElementById("monitor-tag-filter");
+    // The server-rendered control values are authoritative (they were already
+    // sanitised the same way); the URL is only a fallback if a control is
+    // missing. Inputs are never overwritten.
+    if (searchEl) {
+      monitorFilter.query = clampFilterText(searchEl.value, 100);
+      searchEl.addEventListener("input", onMonitorFilterInput);
+    } else if (params) {
+      monitorFilter.query = clampFilterText(params.get("q") || "", 100);
+    }
     if (tagEl) {
-      if (monitorFilter.tag !== "" && !tagOptionExists(tagEl, monitorFilter.tag)) {
-        monitorFilter.tag = "";
-        syncMonitorFilterURL();
+      var selected = clampFilterText(tagEl.value, 200);
+      if (selected === "" && params) {
+        selected = clampFilterText(params.get("tag") || "", 200);
       }
-      tagEl.value = monitorFilter.tag;
+      monitorFilter.tag = selected;
       tagEl.addEventListener("change", onMonitorFilterInput);
+    } else if (params) {
+      monitorFilter.tag = clampFilterText(params.get("tag") || "", 200);
     }
     var clearBtn = document.getElementById("clear-monitor-filters");
     if (clearBtn) {
@@ -666,7 +727,7 @@
     if (!container || !Array.isArray(monitors)) {
       return;
     }
-    container.textContent = "";
+    clearExcept(container, filterEmptyPanel);
     if (monitors.length === 0) {
       var empty = document.createElement("div");
       empty.className = "panel empty-state";
@@ -732,7 +793,7 @@
     if (!tbody || !Array.isArray(monitors)) {
       return;
     }
-    tbody.textContent = "";
+    clearExcept(tbody, filterEmptyRow);
     if (monitors.length === 0) {
       var trEmpty = document.createElement("tr");
       var tdEmpty = document.createElement("td");
@@ -810,6 +871,9 @@
     renderMonitorCards(data.monitors);
     renderMonitorTable(data.monitors);
     lastMonitorCount = Array.isArray(data.monitors) ? data.monitors.length : 0;
+    if (Array.isArray(data.all_tags)) {
+      updateTagOptions(data.all_tags);
+    }
     applyRowVisibility();
     var list = document.getElementById("expiry-list");
     if (list) {

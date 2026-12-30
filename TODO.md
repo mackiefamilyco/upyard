@@ -4,6 +4,7 @@
 
 - [x] Uptime percentages (24h, 30d, 365d) on cards and table; truncated never rounded up, `unavailable` when absent, marked last known when stale.
 - [x] Monitor search (`q=`) and tag filter (`tag=`) combined with instance and Down only filters, preserved across auto-refresh.
+- [x] Filter follow-ups: tag list refreshed from `/api/status` (`all_tags`), unknown tags stay selected, wall mode ignores `q`/`tag`, server/JS search sanitising aligned, empty state updated in place, `unavailable` uptime never labelled last known.
 
 ## Docker wizard documentation (v0.1.0)
 

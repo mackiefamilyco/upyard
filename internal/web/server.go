@@ -548,12 +548,13 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("status") == "down" {
 		payload.filterDown()
 	}
-	query := metrics.SanitizeText(r.URL.Query().Get("q"), maxMonitorSearchRunes)
-	tag := metrics.SanitizeText(r.URL.Query().Get("tag"), maxMonitorTagRunes)
-	if tag != "" && !stringSliceContains(payload.AllTags, tag) {
-		tag = ""
+	// Wall mode has no filter bar and its refresh requests omit q/tag, so it
+	// ignores them entirely to stay consistent after the first refresh.
+	if !wall {
+		query := metrics.SanitizeText(r.URL.Query().Get("q"), maxMonitorSearchRunes)
+		tag := metrics.SanitizeText(r.URL.Query().Get("tag"), maxMonitorTagRunes)
+		payload.filterMonitors(query, tag)
 	}
-	payload.filterMonitors(query, tag)
 	if !valid {
 		s.renderErrorPage(w, r, http.StatusBadRequest, "Invalid Instance Filter", "The requested instance filter does not match any configured Uptime Kuma instance.", sess)
 		return
@@ -619,6 +620,7 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 	loc := s.effectiveTimezone(sess, nil)
 	payload, valid := BuildStatusPayloadInLocation(snap, filter, loc)
 	payload.selectCertificates(s.certExpiryDays)
+	payload.collectAllTags()
 	if r.URL.Query().Get("status") == "down" {
 		payload.filterDown()
 	}

@@ -131,6 +131,7 @@ function makeEl(tag) {
     get() { return ""; },
     set() { e._innerHTMLUsed = true; },
   });
+  Object.defineProperty(e, "firstChild", { get() { return e.children[0] || null; } });
   e.appendChild = (c) => { e.children.push(c); c.parentNode = e; return c; };
   e.removeChild = (c) => {
     const i = e.children.indexOf(c);
@@ -235,13 +236,15 @@ async function testUptimeRendering() {
         uptime_24h_display: "unavailable" },
       { instance: "one", id: "4", name: "Delta", type: "http", status: "unknown", status_label: "Unknown",
         uptime_24h_display: "85%", uptime_365h_display: undefined, uptime_stale: true },
+      { instance: "one", id: "5", name: "Epsilon", type: "http", status: "unknown", status_label: "Unknown",
+        uptime_24h_display: "unavailable", uptime_stale: true },
     ],
   };
   runDashboard(ctx);
   await tick();
   assert.deepEqual(ctx.fetched, ["/api/status?instance=one&signals=all"]);
   const cards = cardRows(ctx);
-  assert.equal(cards.length, 4);
+  assert.equal(cards.length, 5);
 
   // Primary 24h figure plus 30d/365d details on cards.
   const h24 = dlValue(cards[0], "24h uptime");
@@ -270,6 +273,21 @@ async function testUptimeRendering() {
   assert.match(staleTd.className, /uptime-stale/);
   assert.equal(staleTd.children.some((c) => c._text === "(last known)"), true);
   assert.equal(cards[3].hidden, false);
+  assert.match(staleCard.attrs.title, /last known value/);
+  // The stale window with a value and the unavailable one differ exactly as
+  // the server template renders them: unavailable is never "last known" and
+  // keeps the plain title; the 30d window of Delta has no value either.
+  const unavail = dlValue(cards[4], "24h uptime").children[0];
+  assert.equal(unavail._text, "unavailable");
+  assert.equal(unavail.className, "num");
+  assert.equal(unavail.children.length, 0);
+  assert.equal(unavail.attrs.title, "Uptime over the last 24 hours");
+  const unavailTd = tableRows(ctx)[4].children[5];
+  assert.equal(unavailTd.className, "num");
+  assert.equal(unavailTd.children.length, 0);
+  assert.equal(unavailTd.attrs.title, "Uptime over the last 24 hours");
+  assert.equal(dlValue(cards[3], "30d uptime").children[0]._text, "unavailable");
+  assert.equal(dlValue(cards[3], "30d uptime").children[0].children.length, 0);
 
   assert.equal(innerHTMLUsed(ctx.byId["monitor-cards"]), false);
   assert.equal(innerHTMLUsed(ctx.byId["monitor-table-body"]), false);
@@ -333,7 +351,7 @@ async function testMonitorFilters() {
   assert.ok(emptyPanel, "cards empty state missing");
   assert.match(emptyPanel._text, /No monitors match the current filters/);
   const clearBtn = emptyPanel.children.find((c) => c.tagName === "button");
-  assert.equal(clearBtn && clearBtn._text, "Clear filters");
+  assert.equal(clearBtn && clearBtn._text, "Clear search and tag filters");
   const emptyRow = ctx.byId["monitor-table-body"].children.find((c) => c.id === "filter-empty-row");
   assert.ok(emptyRow, "table empty state missing");
 
@@ -354,35 +372,131 @@ async function testMonitorFilters() {
 }
 testMonitorFilters();
 
-// Filter state is parsed from the URL on load; unknown tags are dropped.
+// The server-rendered control values are authoritative on load (not
+// overwritten); an unknown tag stays selected with no matches, like the server.
 async function testFilterURLParsing() {
   const ctx = makeDashboardContext("?q=beta&tag=nosuchtag");
   ctx.payload = {
     signals: [], summary: {}, instances: [], certificates: [],
+    all_tags: ["env=prod", "team"],
     monitors: [
       { instance: "one", id: "1", name: "Alpha Down", status: "down", status_label: "Down", tags: ["env=prod"] },
       { instance: "one", id: "2", name: "Beta Down", status: "down", status_label: "Down", tags: ["team"] },
     ],
   };
-  ctx.byId["monitor-tag-filter"].options = [{ value: "" }, { value: "env=prod" }, { value: "team" }];
+  ctx.byId["monitor-search"].value = "beta";
+  ctx.byId["monitor-tag-filter"].options = [{ value: "" }, { value: "env=prod" }, { value: "team" }, { value: "nosuchtag" }];
+  ctx.byId["monitor-tag-filter"].value = "nosuchtag";
   runDashboard(ctx);
   await tick();
   assert.equal(ctx.byId["monitor-search"].value, "beta");
-  const cards = cardRows(ctx);
-  assert.equal(cards[0].hidden, true);
-  assert.equal(cards[1].hidden, false);
-  // tag=nosuchtag matches no option, so it is dropped from state and URL.
-  assert.equal(ctx.byId["monitor-tag-filter"].value, "");
-  assert.equal(ctx.replaced.length, 1);
-  assert.match(ctx.replaced[0], /^\/\?q=beta$/);
+  assert.equal(ctx.byId["monitor-tag-filter"].value, "nosuchtag");
+  assert.ok(cardRows(ctx).every((c) => c.hidden), "unknown tag must match nothing");
+  // The refresh found the options unchanged (selection included) and left
+  // the select untouched.
+  assert.equal(ctx.byId["monitor-tag-filter"].children.length, 0);
+  assert.equal(ctx.byId["monitor-tag-filter"].value, "nosuchtag");
+  assert.ok(ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty"));
+  assert.equal(ctx.replaced.length, 0);
 
-  // An over-long query is clamped to the input's limit.
-  const long = "x".repeat(150);
-  const ctx2 = makeDashboardContext("?q=" + long);
+  // Over-long query: the server already clamped the input; JS keeps it.
+  const ctx2 = makeDashboardContext("?q=" + "x".repeat(150));
   ctx2.payload = ctx.payload;
+  ctx2.byId["monitor-search"].value = "x".repeat(100);
   runDashboard(ctx2);
   await tick();
   assert.equal(ctx2.byId["monitor-search"].value, "x".repeat(100));
-  assert.equal(ctx2.replaced.length, 0); // clamped query equals itself; no URL rewrite needed
+  assert.equal(ctx2.replaced.length, 0);
 }
 testFilterURLParsing();
+
+// Sanitising matches the server: Cc and Cf stripped, capped by code points.
+async function testFilterSanitising() {
+  const ctx = makeDashboardContext("");
+  ctx.payload = { signals: [], summary: {}, instances: [], certificates: [], all_tags: [],
+    monitors: [{ instance: "one", id: "1", name: "Alpha", status: "up", tags: [] }] };
+  runDashboard(ctx);
+  await tick();
+  const search = ctx.byId["monitor-search"];
+  search.value = "al\u200Bph\u202Ea\u0007";
+  search.dispatch("input");
+  assert.equal(cardRows(ctx)[0].hidden, false, "format/control characters must be stripped");
+  assert.match(ctx.replaced.at(-1), /q=alpha$/);
+  // 100 astral code points are 200 UTF-16 units but within the cap.
+  search.value = "\u{1F600}".repeat(120);
+  search.dispatch("input");
+  assert.equal(ctx.replaced.at(-1), "/?q=" + encodeURIComponent("\u{1F600}".repeat(100)));
+}
+testFilterSanitising();
+
+// Tag options follow refreshes, keep the selection, and render as text.
+async function testTagOptionsRefresh() {
+  const ctx = makeDashboardContext("");
+  ctx.payload = { signals: [], summary: {}, instances: [], certificates: [],
+    all_tags: ["env=prod"],
+    monitors: [{ instance: "one", id: "1", name: "Alpha", status: "up", tags: ["env=prod"] }] };
+  const field = makeEl("label");
+  field.hidden = true;
+  ctx.byId["monitor-tag-field"] = field;
+  runDashboard(ctx);
+  await tick();
+  const select = ctx.byId["monitor-tag-filter"];
+  assert.deepEqual(select.children.map((o) => o.value), ["", "env=prod"]);
+  assert.equal(field.hidden, false);
+  select.value = "env=prod";
+  select.dispatch("change");
+  ctx.payload = { ...ctx.payload, all_tags: ["<img src=x onerror=alert(1)>", "team"],
+    monitors: [{ instance: "one", id: "1", name: "Alpha", status: "up", tags: ["team"] }] };
+  ctx.refresh();
+  await tick();
+  assert.deepEqual(select.children.map((o) => o.value), ["", "<img src=x onerror=alert(1)>", "team", "env=prod"]);
+  assert.equal(select.value, "env=prod");
+  assert.equal(cardRows(ctx)[0].hidden, true);
+  assert.equal(innerHTMLUsed(select), false);
+  ctx.payload = { ...ctx.payload, all_tags: [] };
+  select.value = "";
+  select.dispatch("change");
+  ctx.refresh();
+  await tick();
+  assert.equal(field.hidden, true);
+}
+testTagOptionsRefresh();
+
+// The empty-state panel survives refreshes (same node, so focus is kept).
+async function testEmptyStateInPlace() {
+  const ctx = makeDashboardContext("?q=zzz");
+  ctx.payload = { signals: [], summary: {}, instances: [], certificates: [], all_tags: [],
+    monitors: [{ instance: "one", id: "1", name: "Alpha", status: "up", tags: [] }] };
+  ctx.byId["monitor-search"].value = "zzz";
+  runDashboard(ctx);
+  await tick();
+  const panel = ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty");
+  const row = ctx.byId["monitor-table-body"].children.find((c) => c.id === "filter-empty-row");
+  assert.ok(panel && row);
+  assert.equal(panel.getAttribute("role"), "status");
+  const button = panel.children.find((c) => c.tagName === "button");
+  assert.equal(button._text, "Clear search and tag filters");
+  ctx.refresh();
+  await tick();
+  assert.equal(ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty"), panel);
+  assert.equal(ctx.byId["monitor-table-body"].children.find((c) => c.id === "filter-empty-row"), row);
+  assert.equal(panel.children.find((c) => c.tagName === "button"), button);
+  assert.equal(ctx.byId["monitor-cards"].children.filter((c) => c.id === "filter-empty").length, 1);
+  button.dispatch("click");
+  assert.equal(ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty"), undefined);
+}
+testEmptyStateInPlace();
+
+// Wall mode has no filter bar: q/tag are ignored and not sent on refresh.
+async function testWallIgnoresFilters() {
+  const ctx = makeDashboardContext("?view=wall&q=zzz&tag=team");
+  delete ctx.byId["monitor-filter-bar"];
+  ctx.payload = { signals: [], summary: {}, instances: [], certificates: [], all_tags: ["team"],
+    monitors: [{ instance: "one", id: "1", name: "Alpha", status: "up", tags: [] }] };
+  runDashboard(ctx);
+  await tick();
+  assert.deepEqual(ctx.fetched, ["/api/status?signals=all"]);
+  assert.equal(cardRows(ctx)[0].hidden, false);
+  assert.equal(ctx.byId["monitor-cards"].children.find((c) => c.id === "filter-empty"), undefined);
+}
+testWallIgnoresFilters();

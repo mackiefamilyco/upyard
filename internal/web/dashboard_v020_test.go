@@ -216,10 +216,17 @@ func TestDashboardMonitorSearchAndTagFilter(t *testing.T) {
 		t.Error("tag=team (bare name) did not match")
 	}
 
-	// Unknown tag values are ignored rather than hiding every monitor.
+	// An unknown tag stays selected (listed as an option) and matches
+	// nothing, so the user can see why the list is empty; it is escaped.
 	_, body = get("/?tag=nosuchtag")
-	if !strings.Contains(body, "Alpha Up") || !strings.Contains(body, "Bravo Plain") {
-		t.Error("unknown tag must be ignored")
+	if strings.Contains(body, "Alpha Up") || strings.Contains(body, "Bravo Plain") ||
+		!strings.Contains(body, `<option value="nosuchtag" selected>nosuchtag</option>`) ||
+		!strings.Contains(body, "No monitors match the current filters") {
+		t.Error("unknown tag must stay selected with no matches")
+	}
+	_, body = get("/?tag=%3Cb%3Ex%3C%2Fb%3E")
+	if strings.Contains(body, "<b>x</b>") || !strings.Contains(body, `<option value="&lt;b&gt;x&lt;/b&gt;" selected>`) {
+		t.Error("unknown tag must be escaped")
 	}
 
 	// Search + tag + down-only combine with AND (nothing is down -> no match).
@@ -258,10 +265,58 @@ func TestDashboardMonitorSearchAndTagFilter(t *testing.T) {
 		t.Error("hostile search echoed unescaped")
 	}
 
-	// Wall mode keeps the filter controls hidden.
+	// Wall mode keeps the filter controls hidden and ignores q/tag, matching
+	// its refresh requests (which omit them).
 	_, body = get("/?view=wall")
 	if strings.Contains(body, "monitor-filter-bar") {
 		t.Error("wall mode must not render the search/tag filter bar")
+	}
+	_, body = get("/?view=wall&q=alpha&tag=nosuchtag")
+	if !strings.Contains(body, "Alpha Up") || !strings.Contains(body, "Bravo Plain") ||
+		strings.Contains(body, "No monitors match") {
+		t.Error("wall mode must ignore q and tag")
+	}
+}
+
+func TestAPIStatusIncludesAllTags(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	h := newUptimeTestServer(t, now)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/status?status=down", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/status = %d", rec.Code)
+	}
+	var got struct {
+		AllTags []string `json:"all_tags"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.AllTags) != 2 || got.AllTags[0] != "env=prod" || got.AllTags[1] != "team" {
+		t.Errorf("all_tags = %v, want [env=prod team] regardless of status filter", got.AllTags)
+	}
+}
+
+func TestUnavailableWindowNeverLastKnown(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	h := newUptimeTestServer(t, now)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil))
+	body := rec.Body.String()
+	// Stale Worker has only a 24h value: card + table row mark it, the
+	// unavailable 30d/365d windows on the card do not.
+	if n := strings.Count(body, "(last known)"); n != 2 {
+		t.Errorf("(last known) count = %d, want 2 (24h card + table only)", n)
+	}
+	if !strings.Contains(body, `title="Uptime over the last 30 days"><span`) && !strings.Contains(body, `title="Uptime over the last 30 days">unavailable</dd>`) {
+		t.Error("unavailable 30d window must have the plain title and no stale marking")
+	}
+	m := MonitorView{UptimeStale: true, Uptime24hDisplay: "85%", Uptime30dDisplay: "unavailable", Uptime365dDisplay: ""}
+	if !m.Uptime24hLastKnown() || m.Uptime30dLastKnown() || m.Uptime365dLastKnown() {
+		t.Error("lastKnown must apply only to windows with a value")
+	}
+	if (MonitorView{Uptime24hDisplay: "85%"}).Uptime24hLastKnown() {
+		t.Error("non-stale monitor must not be last known")
 	}
 }
 

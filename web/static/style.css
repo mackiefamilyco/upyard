@@ -685,6 +685,16 @@ a:hover {
   white-space: nowrap;
 }
 
+/* On narrow phones let the stale value and its note wrap instead of
+   overflowing the card or table cell. */
+@media (max-width: 30rem) {
+  .uptime-stale,
+  .uptime-stale-note {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .monitor-table tbody tr:last-child td {
   border-bottom: none;
 }

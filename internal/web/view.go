@@ -96,7 +96,7 @@ type Signal struct {
 type StatusPayload struct {
 	InstanceLinks      map[string]string `json:"-"`
 	AllInstanceNames   []string          `json:"all_instance_names"`
-	AllTags            []string          `json:"-"`
+	AllTags            []string          `json:"all_tags"`
 	CertExpiryDays     int               `json:"cert_expiry_days"`
 	Certificates       []Certificate     `json:"certificates"`
 	Signals            []Signal          `json:"signals,omitempty"`
@@ -571,6 +571,28 @@ func (p *StatusPayload) filterMonitors(query, tag string) {
 		rows = append(rows, m)
 	}
 	p.Monitors = rows
+}
+
+// TagOptions returns the tag filter choices: every displayed tag plus, when
+// the requested tag matches no monitor, that tag too so the selection stays
+// visible (with no matches) instead of being silently dropped.
+func (p StatusPayload) TagOptions() []string {
+	if p.SearchTag == "" || stringSliceContains(p.AllTags, p.SearchTag) {
+		return p.AllTags
+	}
+	out := append(append(make([]string, 0, len(p.AllTags)+1), p.AllTags...), p.SearchTag)
+	return out
+}
+
+// Uptime24hLastKnown, Uptime30dLastKnown and Uptime365dLastKnown report whether the 24h, 30d or 365d window of m shows a
+// value from a stale or unreachable instance. A window that is "unavailable"
+// has no known value and is never labelled last known.
+func (m MonitorView) Uptime24hLastKnown() bool  { return m.lastKnown(m.Uptime24hDisplay) }
+func (m MonitorView) Uptime30dLastKnown() bool  { return m.lastKnown(m.Uptime30dDisplay) }
+func (m MonitorView) Uptime365dLastKnown() bool { return m.lastKnown(m.Uptime365dDisplay) }
+
+func (m MonitorView) lastKnown(display string) bool {
+	return m.UptimeStale && display != "" && display != "unavailable"
 }
 
 func stringSliceContains(list []string, want string) bool {
