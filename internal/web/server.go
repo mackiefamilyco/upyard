@@ -329,9 +329,15 @@ func (s *Server) Handler() http.Handler {
 
 // HTTPServer constructs a hardened *http.Server with bounded headers and timeouts.
 func (s *Server) HTTPServer() *http.Server {
+	return NewHTTPServer(s.listenAddr, s.handler)
+}
+
+// NewHTTPServer wraps a handler in the same hardened *http.Server settings
+// (bounded headers, timeouts) the dashboard uses.
+func NewHTTPServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{
-		Addr:              s.listenAddr,
-		Handler:           s.handler,
+		Addr:              addr,
+		Handler:           h,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

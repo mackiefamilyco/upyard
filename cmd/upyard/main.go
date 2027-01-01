@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -1018,6 +1019,8 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	quick := fs.Bool("quick-start", false, "initialize or reuse a private /quickstart volume")
 	configFlag := fs.String("config", "", "path to JSON config file (or set "+config.EnvConfigPath+")")
+	dataDirFlag := fs.String("data-dir", "", "writable directory for the auth store created by first-run browser setup (or set "+EnvDataDir+"; e.g. "+defaultInitDataDir+" in the container)")
+	adoptFlag := fs.Bool("setup-existing-config", false, "let browser setup create the missing auth store for an existing config that asks for password sign-in (or set "+EnvSetupExistingConfig+"=true)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -1043,6 +1046,10 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		logger.Error("--quick-start cannot be combined with --config or " + config.EnvConfigPath)
 		return 2
 	}
+	if *quick && (*dataDirFlag != "" || *adoptFlag) {
+		logger.Error("--quick-start cannot be combined with --data-dir or --setup-existing-config")
+		return 2
+	}
 	if *quick {
 		volume, e := config.LockVolume("/quickstart/data")
 		if e != nil {
@@ -1056,6 +1063,9 @@ func runServe(args []string, stdin io.Reader, stderr io.Writer) int {
 		if e != nil {
 			logger.Error("configuration error", "error", e)
 			return 1
+		}
+		if code := firstRunSetup(logger, stderr, path, *dataDirFlag, *adoptFlag); code >= 0 {
+			return code
 		}
 		cfg, err = config.LoadFile(path)
 	}
@@ -1431,13 +1441,17 @@ func runHealthcheck(args []string, stderr io.Writer) int {
 
 	cfgPath, err := config.ResolvePath(*configFlag)
 	if err == nil {
-		cfg, loadErr := config.LoadFile(cfgPath)
-		if loadErr != nil {
-			_, _ = fmt.Fprintf(stderr, "healthcheck config error: %v\n", loadErr)
-			return 1
+		if addr, cert, ok := healthcheckSetupTarget(cfgPath); ok {
+			listenAddr, tlsCertFile = addr, cert
+		} else {
+			cfg, loadErr := config.LoadFile(cfgPath)
+			if loadErr != nil {
+				_, _ = fmt.Fprintf(stderr, "healthcheck config error: %v\n", loadErr)
+				return 1
+			}
+			listenAddr = cfg.ListenAddr
+			tlsCertFile = cfg.TLSCertFile
 		}
-		listenAddr = cfg.ListenAddr
-		tlsCertFile = cfg.TLSCertFile
 	} else if envAddr := strings.TrimSpace(os.Getenv(config.EnvListenAddr)); envAddr != "" {
 		listenAddr = envAddr
 	}
@@ -1671,4 +1685,67 @@ func setupAlerts(cfg config.AlertsConfig, logger *slog.Logger) (func(string, tim
 	return func(instance string, at time.Time, ok bool, monitors []metrics.Monitor) {
 		disp.Submit(engine.Observe(alerts.Observation{Instance: instance, At: at, OK: ok, Monitors: monitors}))
 	}, disp, nil
+}
+
+// firstRunSetup runs browser first-run setup when the resolved config path
+// calls for it. It returns -1 to continue with normal startup (nothing to do,
+// or setup just completed in this process) and otherwise the exit code.
+func firstRunSetup(logger *slog.Logger, stderr io.Writer, path, dataDirFlag string, optInFlag bool) int {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		logger.Error("configuration error", "error", err)
+		return 1
+	}
+	dataDir := strings.TrimSpace(dataDirFlag)
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(os.Getenv(EnvDataDir))
+	}
+	if dataDir != "" {
+		if dataDir, err = filepath.Abs(dataDir); err != nil {
+			logger.Error("configuration error", "error", err)
+			return 1
+		}
+	}
+	run, err := decideSetup(abs, dataDir, optInFlag || envTrue(EnvSetupExistingConfig))
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		return 1
+	}
+	if run == nil {
+		return -1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	done, err := serveSetup(ctx, logger, *run, stderr)
+	if err != nil {
+		logger.Error("first-run setup failed", "error", err)
+		return 1
+	}
+	if !done {
+		logger.Info("shutting down; first-run setup was not completed")
+		return 0
+	}
+	logger.Info("first-run setup complete; switching to normal operation")
+	return -1
+}
+
+// healthcheckSetupTarget returns the address and TLS certificate to probe while
+// `serve` is in first-run setup mode: the config file does not exist yet, or
+// it exists but the operator opted into setting up its missing auth store.
+// ok is false for every other state, which keeps the normal config loading.
+func healthcheckSetupTarget(cfgPath string) (addr, cert string, ok bool) {
+	abs, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return "", "", false
+	}
+	if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
+		addr, cert, _, _ := setupRun{path: abs}.listener()
+		return addr, cert, true
+	}
+	if envTrue(EnvSetupExistingConfig) {
+		if plan, err := planAdopt(abs); err == nil && plan != nil {
+			return plan.listenAddr, plan.tlsCert, true
+		}
+	}
+	return "", "", false
 }

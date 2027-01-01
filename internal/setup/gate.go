@@ -36,6 +36,9 @@ var (
 	ErrExpired = errors.New("setup code has expired; restart Upyard to get a new one")
 	ErrUsed    = errors.New("setup is already complete")
 	ErrToken   = errors.New("setup session is missing or expired; enter the setup code again")
+	// ErrClaimed: the code was already used to open a session that is still
+	// valid. The code is single-use, so it cannot open a second session.
+	ErrClaimed = errors.New("the setup code has already been used in another session; that session must finish or expire first")
 )
 
 var codeEnc = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -130,6 +133,12 @@ func (g *Gate) Unlock(code string) (string, error) {
 			g.lockedUntil = now.Add(Lockout)
 		}
 		return "", ErrBadCode
+	}
+	if g.hasToken && now.Before(g.tokExpires) {
+		// Single use: a correct code must not open a second session while the
+		// first one is still valid. It is not a wrong guess, so it is not
+		// counted against the lockout.
+		return "", ErrClaimed
 	}
 	g.failures = 0
 	raw := make([]byte, 16)

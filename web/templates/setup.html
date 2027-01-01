@@ -1,0 +1,97 @@
+{{define "content"}}
+<section class="panel panel-narrow" aria-labelledby="setup-heading">
+  <h1 id="setup-heading" class="page-title">Set up Upyard</h1>
+
+  {{- if .ErrorMessage}}
+  <div class="notice tone-crit" role="alert">{{.ErrorMessage}}</div>
+  {{- end}}
+
+  {{- if eq .Step "code"}}
+  <p class="lead">Enter the one-time setup code that Upyard printed to its logs when it started (for Docker: <code>docker logs upyard</code>). It is never shown on this page and stops working at {{.ExpiresAt}}.</p>
+  <form method="post" action="/setup/code" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group">
+      <label class="form-label" for="code">Setup code</label>
+      <input class="form-input" id="code" name="code" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="64" required autofocus>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary btn-full">Continue</button>
+    </div>
+  </form>
+  <p class="form-hint">Anyone who can read Upyard's logs can claim setup. Keep this address on a trusted network until setup is finished.</p>
+  {{- end}}
+
+  {{- if eq .Step "form"}}
+  {{- if .FixedUsername}}
+  <p class="lead">Your configuration file already exists and asks for password sign-in, but no account has been created yet. Choose the password for <strong>{{.FixedUsername}}</strong>. Nothing in your configuration file is changed.</p>
+  {{- else}}
+  <p class="lead">Create the admin account and connect your Uptime Kuma instance. Nothing is shown again after you submit, so passwords and API keys are never echoed back.</p>
+  {{- end}}
+  <form method="post" action="/setup/finish" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-group">
+      <label class="form-label" for="username">Admin username</label>
+      {{- if .FixedUsername}}
+      <input class="form-input" id="username" type="text" value="{{.FixedUsername}}" readonly>
+      {{- else}}
+      <input class="form-input" id="username" name="username" type="text" value="{{if .Username}}{{.Username}}{{else}}admin{{end}}" autocomplete="username" maxlength="64" required>
+      {{- end}}
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="password">Admin password</label>
+      <input class="form-input" id="password" name="password" type="password" autocomplete="new-password" required>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="confirm_password">Confirm password</label>
+      <input class="form-input" id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+    </div>
+    {{- range .Instances}}
+    <fieldset class="form-fieldset">
+      <legend class="form-label">Uptime Kuma instance {{.N}}{{if not .Required}} (optional){{end}}</legend>
+      <div class="form-group">
+        <label class="form-label" for="i{{.N}}_name">Name</label>
+        <input class="form-input" id="i{{.N}}_name" name="i{{.N}}_name" type="text" value="{{.Name}}" maxlength="64"{{if .Required}} required{{end}}>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="i{{.N}}_url">URL (origin only, no trailing slash)</label>
+        <input class="form-input" id="i{{.N}}_url" name="i{{.N}}_url" type="url" value="{{.URL}}" placeholder="https://kuma.example.com"{{if .Required}} required{{end}}>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="i{{.N}}_key">API key</label>
+        <input class="form-input" id="i{{.N}}_key" name="i{{.N}}_key" type="password" autocomplete="off"{{if .Required}} required{{end}}>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="i{{.N}}_link">Link URL (optional)</label>
+        <input class="form-input" id="i{{.N}}_link" name="i{{.N}}_link" type="url" value="{{.LinkURL}}">
+      </div>
+      <details>
+        <summary>TLS options</summary>
+        <div class="form-group">
+          <label class="form-label" for="i{{.N}}_ca">CA file path (optional)</label>
+          <input class="form-input" id="i{{.N}}_ca" name="i{{.N}}_ca" type="text" value="{{.CAFile}}">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="i{{.N}}_fp">Pinned certificate SHA-256 fingerprint (optional)</label>
+          <input class="form-input" id="i{{.N}}_fp" name="i{{.N}}_fp" type="text" value="{{.Finger}}">
+        </div>
+        <label class="form-check"><input type="checkbox" name="i{{.N}}_skip" value="1"{{if .SkipVerify}} checked{{end}}> Skip certificate verification (last resort)</label>
+        <label class="form-check"><input type="checkbox" name="i{{.N}}_http" value="1"{{if .AllowHTTP}} checked{{end}}> The URL is plain HTTP and I accept that the API key is sent unencrypted</label>
+      </details>
+    </fieldset>
+    {{- end}}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary btn-full">Finish setup</button>
+    </div>
+  </form>
+  {{- end}}
+
+  {{- if eq .Step "done"}}
+  <div class="notice tone-note" role="status">Setup is complete and closed. It cannot be opened again.</div>
+  <p>Upyard is switching to normal operation. <a class="btn btn-primary" href="/login">Continue to sign in</a></p>
+  {{- end}}
+
+  {{- if eq .Step "closed"}}
+  <p>Reload <a href="/setup">the setup page</a> to continue. If the setup code has expired or was used up, restart Upyard to print a new one.</p>
+  {{- end}}
+</section>
+{{end}}
