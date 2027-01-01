@@ -273,6 +273,84 @@ func (r *rollback) close() {
 	r.roots, r.dirs, r.files = nil, nil, nil
 }
 
+// installer carries the state shared by the interactive wizard and the browser
+// setup: validated target directories and the rollback record.
+type installer struct {
+	path, dataDir, dir, storePath string
+	rb                            *rollback
+}
+
+// prepareInstall checks and creates the target directories and refuses any
+// existing config, auth store or store key. On error it has already rolled
+// back; on success the caller owns ins.rb and must call ins.rb.run() (rolls
+// back unless commit succeeded and called rb.close()).
+func prepareInstall(path, dataDir string, out io.Writer) (*installer, error) {
+	dir := filepath.Dir(path)
+	rb := &rollback{out: out}
+	ok := false
+	defer func() {
+		if !ok {
+			rb.run()
+		}
+	}()
+
+	// A separate data directory must not silently bypass an existing auth
+	// store beside the config. Check before creating any directory.
+	legacyStore := filepath.Join(dir, "auth.json")
+	checkLegacyStore := func(strict bool) error {
+		if dataDir == "" || legacyStore == filepath.Join(dataDir, "auth.json") {
+			return nil
+		}
+		if _, err := os.Lstat(legacyStore); err == nil {
+			return fmt.Errorf("existing auth store %s found beside the config; nothing was changed. Restore the original configuration to keep using that auth store, or move the auth store to the data directory and keep its original store.key", legacyStore)
+		} else if strict && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := checkLegacyStore(false); err != nil {
+		return nil, err
+	}
+
+	ensureDir := func(target string) error {
+		// Only components whose Mkdir succeeded are recorded, even when a
+		// later check (for example the mode under a restrictive umask) fails.
+		made, err := config.EnsurePrivateDirCreated(target)
+		for _, m := range made {
+			rb.addDir(m)
+		}
+		return err
+	}
+	if err := ensureDir(dir); err != nil {
+		return nil, err
+	}
+
+	// The auth store goes to dataDir when given (Docker's writable mount),
+	// otherwise next to the config as before.
+	storePath := filepath.Join(dir, "auth.json")
+	if dataDir != "" {
+		if err := ensureDir(dataDir); err != nil {
+			return nil, err
+		}
+		storePath = filepath.Join(dataDir, "auth.json")
+	}
+	// The first pass ignores lookup errors so the directory checks can report
+	// them; after those checks, fail closed on any unexpected error.
+	if err := checkLegacyStore(true); err != nil {
+		return nil, err
+	}
+	for _, p := range []string{path, storePath, filepath.Join(dir, "store.key")} {
+		if _, err := os.Lstat(p); err == nil {
+			return nil, fmt.Errorf("refusing to overwrite existing file %s (delete it first only if you have a private backup)", p)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+
+	ok = true
+	return &installer{path: path, dataDir: dataDir, dir: dir, storePath: storePath, rb: rb}, nil
+}
+
 // setupHook lets tests act between setup stages ("dirs-created",
 // "files-published"); a non-nil error aborts setup and triggers rollback.
 var setupHook func(stage string) error
@@ -291,65 +369,15 @@ var setupHook func(stage string) error
 // startup, and rolls back every file and directory it created when anything
 // fails.
 func setup(path, dataDir string, in io.Reader, out io.Writer) error {
-	dir := filepath.Dir(path)
-	rb := &rollback{out: out}
+	ins, err := prepareInstall(path, dataDir, out)
+	if err != nil {
+		return err
+	}
 	// Roll back everything this run created, by identity: files first, then
 	// directories deepest-first, each only if it is still the exact object
 	// this run created (and, for directories, empty).
-	defer rb.run()
-
-	// A separate data directory must not silently bypass an existing auth
-	// store beside the config. Check before creating any directory.
-	legacyStore := filepath.Join(dir, "auth.json")
-	checkLegacyStore := func(strict bool) error {
-		if dataDir == "" || legacyStore == filepath.Join(dataDir, "auth.json") {
-			return nil
-		}
-		if _, err := os.Lstat(legacyStore); err == nil {
-			return fmt.Errorf("existing auth store %s found beside the config; nothing was changed. Restore the original configuration to keep using that auth store, or move the auth store to the data directory and keep its original store.key", legacyStore)
-		} else if strict && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if err := checkLegacyStore(false); err != nil {
-		return err
-	}
-
-	ensureDir := func(target string) error {
-		// Only components whose Mkdir succeeded are recorded, even when a
-		// later check (for example the mode under a restrictive umask) fails.
-		made, err := config.EnsurePrivateDirCreated(target)
-		for _, m := range made {
-			rb.addDir(m)
-		}
-		return err
-	}
-	if err := ensureDir(dir); err != nil {
-		return err
-	}
-
-	// The auth store goes to dataDir when given (Docker's writable mount),
-	// otherwise next to the config as before.
-	storePath := filepath.Join(dir, "auth.json")
-	if dataDir != "" {
-		if err := ensureDir(dataDir); err != nil {
-			return err
-		}
-		storePath = filepath.Join(dataDir, "auth.json")
-	}
-	// The first pass ignores lookup errors so the directory checks can report
-	// them; after those checks, fail closed on any unexpected error.
-	if err := checkLegacyStore(true); err != nil {
-		return err
-	}
-	for _, p := range []string{path, storePath, filepath.Join(dir, "store.key")} {
-		if _, err := os.Lstat(p); err == nil {
-			return fmt.Errorf("refusing to overwrite existing file %s (delete it first only if you have a private backup)", p)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
+	defer ins.rb.run()
+	storePath := ins.storePath
 
 	reader := bufio.NewReader(in)
 	terminal, isFile := in.(*os.File)
@@ -483,7 +511,7 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		seenNames[fmt.Sprint(inst["name"])] = struct{}{}
 		instances = append(instances, inst)
 		if keyFile != "" {
-			files[filepath.Join(dir, keyFile)] = keyData
+			files[keyFile] = keyData
 		}
 		if !askYesNo("Add another instance?", false) {
 			break
@@ -516,6 +544,37 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		return errors.New("passwords do not match")
 	}
 
+	return ins.commit(installSpec{
+		ListenAddr: listenAddr, CookieSecure: cookieSecure, UpdateCheck: updateCheck,
+		Instances: instances, Files: files, User: user, Password: password,
+	})
+}
+
+// installSpec is everything a new installation needs, gathered either by the
+// wizard or by the browser setup. Files maps names relative to the config
+// directory (API key files) to their contents.
+type installSpec struct {
+	ListenAddr   string
+	CookieSecure bool
+	UpdateCheck  bool
+	Instances    []map[string]any
+	Files        map[string][]byte
+	User         string
+	Password     string
+}
+
+// commit hashes the password, publishes every private file, validates the
+// result with the startup loader and publishes the config last. On any error
+// it rolls back everything prepareInstall and commit created.
+func (ins *installer) commit(spec installSpec) error {
+	defer ins.rb.run()
+	dir, path, dataDir, storePath, rb := ins.dir, ins.path, ins.dataDir, ins.storePath, ins.rb
+	listenAddr, cookieSecure, updateCheck, instances := spec.ListenAddr, spec.CookieSecure, spec.UpdateCheck, spec.Instances
+	user, password := spec.User, spec.Password
+	files := map[string][]byte{}
+	for name, body := range spec.Files {
+		files[filepath.Join(dir, name)] = body
+	}
 	hash, err := initHashPassword(password)
 	if err != nil {
 		return err
