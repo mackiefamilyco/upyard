@@ -1553,7 +1553,7 @@ func healthcheckTLSConfig(certFile string) (*tls.Config, error) {
 	}
 
 	cfg := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
+		MinVersion:         tls.VersionTLS13,
 		RootCAs:            pool,
 		InsecureSkipVerify: false,
 	}

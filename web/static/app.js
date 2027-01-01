@@ -39,7 +39,7 @@
       return;
     }
     var isDark = effectiveTheme() === "dark";
-    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    btn.textContent = isDark ? "Light mode" : "Dark mode";
   }
 
   function applyTheme(theme) {

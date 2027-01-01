@@ -243,10 +243,13 @@ func TestSetupLockout(t *testing.T) {
 	f := newSetupFixture(t, false, "")
 	tok, jar := f.start(t)
 	bad := url.Values{"csrf_token": {tok}, "code": {"WRONG-CODE"}}
-	for i := 0; i < firstrun.MaxFailures; i++ {
+	for i := 0; i < firstrun.MaxFailures-1; i++ {
 		if w := f.do("POST", "/setup/code", bad, list(jar), nil); w.Code != http.StatusUnauthorized {
 			t.Fatalf("attempt %d: %d", i, w.Code)
 		}
+	}
+	if w := f.do("POST", "/setup/code", bad, list(jar), nil); w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), firstrun.ErrLocked.Error()) {
+		t.Fatalf("lockout response on triggering attempt: %d", w.Code)
 	}
 	// even the right code is refused during lockout
 	w := f.do("POST", "/setup/code", url.Values{"csrf_token": {tok}, "code": {f.code}}, list(jar), nil)

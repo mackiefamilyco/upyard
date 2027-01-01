@@ -38,7 +38,7 @@
         {{- end}}
         <a class="nav-link" href="/about"{{if eq .ActiveNav "about"}} aria-current="page"{{end}}>About</a>
         {{- end}}
-        <button type="button" id="theme-toggle" class="btn" aria-pressed="false">Dark mode</button>
+        <button type="button" id="theme-toggle" class="btn">Dark mode</button>
         {{- if .ShowLogout}}
         <form class="logout-form" method="post" action="/logout">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">

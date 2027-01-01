@@ -40,21 +40,22 @@ func TestCodeFormatAndEntropy(t *testing.T) {
 
 func TestWrongCodeLockoutAndBurn(t *testing.T) {
 	g, code, c := newGate(t)
-	for i := 0; i < MaxFailures; i++ {
-		if _, err := g.Unlock("WRONG"); err != ErrBadCode {
-			t.Fatalf("attempt %d: %v", i, err)
+	for i := 1; i <= MaxTotalFailures; i++ {
+		want := ErrBadCode
+		switch {
+		case i == MaxTotalFailures:
+			want = ErrExpired
+		case i%MaxFailures == 0:
+			want = ErrLocked
 		}
-	}
-	if _, err := g.Unlock(code); err != ErrLocked {
-		t.Fatalf("right code during lockout: %v", err)
-	}
-	c.t = c.t.Add(Lockout + time.Second)
-	for i := 0; i < MaxTotalFailures-MaxFailures; i++ {
-		if _, err := g.Unlock("WRONG"); err == nil {
-			t.Fatal("accepted wrong code")
+		if _, err := g.Unlock("WRONG"); err != want {
+			t.Fatalf("attempt %d: got %v, want %v", i, err, want)
 		}
-		if i%MaxFailures == MaxFailures-1 {
-			c.t = c.t.Add(Lockout + time.Second)
+		if want == ErrLocked {
+			if _, err := g.Unlock(code); err != ErrLocked {
+				t.Fatalf("right code during lockout: %v", err)
+			}
+			c.t = c.t.Add(Lockout)
 		}
 	}
 	if _, err := g.Unlock(code); err != ErrExpired {
@@ -68,7 +69,13 @@ func TestExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.t = c.t.Add(UnlockTTL + time.Second)
+	if _, err := g.Unlock(code); err != ErrClaimed {
+		t.Fatalf("reuse during session: %v", err)
+	}
+	c.t = c.t.Add(UnlockTTL)
+	if _, err := g.Unlock(code); err != ErrClaimed {
+		t.Fatalf("reuse after session: %v", err)
+	}
 	if g.CheckToken(tok) != ErrToken {
 		t.Fatal("token outlived unlock ttl")
 	}
@@ -163,5 +170,18 @@ func TestDetect(t *testing.T) {
 	os.WriteFile(blocker, nil, 0o600)
 	if st, err := Detect(filepath.Join(blocker, "config.json"), ""); st != Refused || err == nil {
 		t.Fatalf("got %v %v", st, err)
+	}
+}
+
+func TestLateUnlockGetsFullSession(t *testing.T) {
+	g, code, c := newGate(t)
+	c.t = g.Expires().Add(-time.Second)
+	tok, err := g.Unlock(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(UnlockTTL - time.Nanosecond)
+	if err := g.Finish(tok, func() error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }

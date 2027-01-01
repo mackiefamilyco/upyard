@@ -2,12 +2,14 @@
 
 ## v0.2.0 dashboard (unreleased)
 
+- [x] Label the theme button with the destination mode.
 - [x] Uptime percentages (24h, 30d, 365d) on cards and table; truncated never rounded up, `unavailable` when absent, marked last known when stale.
 - [x] Monitor search (`q=`) and tag filter (`tag=`) combined with instance and Down only filters, preserved across auto-refresh.
 - [x] Filter follow-ups: tag list refreshed from `/api/status` (`all_tags`), unknown tags stay selected, wall mode ignores `q`/`tag`, server/JS search sanitising aligned, empty state updated in place, `unavailable` uptime never labelled last known.
 
 ## v0.2.0 browser first-run setup (unreleased, branch feat/v0.2.0-setup)
 
+- [x] Consume the code on first entry, preserve the full 15-minute form session, report lockout and expiry on attempts 5 and 20, and require TLS 1.3 for HTTPS healthchecks.
 - [x] Part 1: `upyard init` split into prepare/commit stages; `internal/setup` (detection, one-time code, expiry, lockout, single-use gate); `webInstall` transactional creation with tests; code announcement helper (logs only).
 - [x] Part 2: `serve` wiring (setup-only handler, everything else redirected or refused, `healthcheck` works during setup), setup page with CSRF and Origin checks, cookie Secure per the https setting, `-data-dir` for the read-only container, explicit opt-in (`-setup-existing-config`) for "config exists, no auth store", `deploy/compose.setup.yml`, docs, and tests (HTTP restrictions, CSRF/Origin, expiry, lockout, single use, closed setup, concurrency, partial writes, existing installs, end-to-end transition).
 

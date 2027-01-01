@@ -18,7 +18,7 @@ import (
 const (
 	// CodeBytes is the entropy of a setup code: 160 bits from crypto/rand.
 	CodeBytes = 20
-	// CodeTTL is how long a setup code (and the whole setup mode) stays valid.
+	// CodeTTL is how long a setup code stays valid.
 	CodeTTL = 60 * time.Minute
 	// UnlockTTL bounds how long a correctly entered code keeps the form open.
 	UnlockTTL = 15 * time.Minute
@@ -35,10 +35,8 @@ var (
 	ErrLocked  = errors.New("too many wrong setup codes; try again later")
 	ErrExpired = errors.New("setup code has expired; restart Upyard to get a new one")
 	ErrUsed    = errors.New("setup is already complete")
-	ErrToken   = errors.New("setup session is missing or expired; enter the setup code again")
-	// ErrClaimed: the code was already used to open a session that is still
-	// valid. The code is single-use, so it cannot open a second session.
-	ErrClaimed = errors.New("the setup code has already been used in another session; that session must finish or expire first")
+	ErrToken   = errors.New("setup session is missing or expired; restart Upyard if the code was already used")
+	ErrClaimed = errors.New("setup code already used; finish in the original session or restart Upyard for a new code")
 )
 
 var codeEnc = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -95,7 +93,7 @@ func normalizeCode(c string) string {
 	}, c)
 }
 
-// Expires reports when this setup mode ends.
+// Expires reports the deadline for entering the code.
 func (g *Gate) Expires() time.Time { return g.expires }
 
 // Done reports whether setup has completed (or the gate was closed).
@@ -118,6 +116,9 @@ func (g *Gate) Unlock(code string) (string, error) {
 	if !now.Before(g.expires) {
 		return "", ErrExpired
 	}
+	if g.hasToken {
+		return "", ErrClaimed
+	}
 	if g.totalFail >= MaxTotalFailures {
 		return "", ErrExpired
 	}
@@ -128,17 +129,15 @@ func (g *Gate) Unlock(code string) (string, error) {
 	if subtle.ConstantTimeCompare(sum[:], g.digest[:]) != 1 {
 		g.failures++
 		g.totalFail++
+		if g.totalFail >= MaxTotalFailures {
+			return "", ErrExpired
+		}
 		if g.failures >= MaxFailures {
 			g.failures = 0
 			g.lockedUntil = now.Add(Lockout)
+			return "", ErrLocked
 		}
 		return "", ErrBadCode
-	}
-	if g.hasToken && now.Before(g.tokExpires) {
-		// Single use: a correct code must not open a second session while the
-		// first one is still valid. It is not a wrong guess, so it is not
-		// counted against the lockout.
-		return "", ErrClaimed
 	}
 	g.failures = 0
 	raw := make([]byte, 16)
@@ -147,7 +146,7 @@ func (g *Gate) Unlock(code string) (string, error) {
 	}
 	tok := codeEnc.EncodeToString(raw)
 	g.tokDigest = sha256.Sum256([]byte(tok))
-	g.tokExpires = minTime(now.Add(UnlockTTL), g.expires)
+	g.tokExpires = now.Add(UnlockTTL)
 	g.hasToken = true
 	return tok, nil
 }
@@ -164,7 +163,7 @@ func (g *Gate) checkTokenLocked(token string) error {
 		return ErrUsed
 	}
 	now := g.now()
-	if !now.Before(g.expires) {
+	if !g.hasToken && !now.Before(g.expires) {
 		return ErrExpired
 	}
 	sum := sha256.Sum256([]byte(token))
@@ -190,11 +189,4 @@ func (g *Gate) Finish(token string, create func() error) error {
 	g.done = true
 	g.hasToken = false
 	return nil
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }

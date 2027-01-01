@@ -96,15 +96,15 @@ A config that exists is never reopened for setup without the explicit opt-in: a 
 
 **How it works.** Setup mode serves only the setup page, its embedded static assets and a status-only `/healthz`; every other path redirects to `/setup` (pages) or is refused with `503` (API, MCP, all non-GET methods). Upyard prints a one-time code (160 bits from `crypto/rand`; only a SHA-256 digest is kept, in memory only, never on disk) to the logs and nowhere else. Read it with `docker compose logs upyard` or the service journal. The page asks for the code first; the account and Uptime Kuma fields are not sent to the browser until the code is verified (compared in constant time). The code:
 
-- expires 60 minutes after start (a restart prints a new one); a correct code opens a form session of at most 15 minutes and cannot open a second session while the first is valid;
-- is locked out for 15 minutes after 5 wrong entries in a row, and burned after 20 wrong entries in total (restart for a new one);
+- expires 60 minutes after start or on first successful entry. The form stays open for a full 15 minutes from entry, even past the code deadline. If the session expires, restart for a new code;
+- reports a 15-minute lockout on the fifth consecutive wrong entry and permanent expiry on the twentieth wrong entry overall (restart for a new code);
 - is single-use: after a successful setup it is gone, and setup mode cannot reopen while an admin exists. Concurrent submissions are serialised, so at most one installation is created, and the next start detects the existing config and starts normally.
 
 Every form carries a CSRF token (double-submit cookie) and is also checked against the Origin / `Sec-Fetch-Site` headers. Cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` (with the `__Host-` prefix) only when `cookie_secure` / `UPYARD_COOKIE_SECURE` is true or the connection is TLS, so plain-HTTP LAN installs work. The pages use the same security headers and embedded styles as the rest of the app, with no external assets. Passwords and API keys are never placed back into HTML, not even after an error; re-enter them to retry.
 
 The form collects the admin username and password (same rules as `init`, Argon2id hash) and up to three Uptime Kuma instances (name, URL, API key in a hidden field, optional link URL, TLS options: CA file, pinned fingerprint, last-resort skip verification, or explicit plain-HTTP consent). Input goes through `upyard init`'s validators and writer, so both paths create the same files with the same modes (`0600` files, `0700` directories), ownership checks and startup-loader check. Files are never overwritten. Any failure rolls back everything this attempt created (nothing half-configured is left behind) and the form stays open for another try with the same code.
 
-**After success** `serve` shuts the setup listener down and continues in the same process with normal operation on the same address; reload and sign in. If you stop the container before finishing, the next start simply enters setup mode again because nothing was kept. If the code expires, restart the container for a new one.
+**After success** `serve` shuts the setup listener down and continues in the same process with normal operation on the same address; reload and sign in. If you stop the container before finishing, the next start simply enters setup mode again because nothing was kept. If the code expires before you enter it, restart the container for a new one.
 
 > **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** Bind to loopback or a trusted LAN address, and do not publish the port to the internet until you have signed in.
 

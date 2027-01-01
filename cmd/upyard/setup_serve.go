@@ -339,7 +339,7 @@ func serveSetup(ctx context.Context, logger *slog.Logger, s setupRun, stderr io.
 		case <-ctx.Done():
 			waiting = false
 		case <-expiry.C:
-			logger.Warn("the first-run setup code has expired; restart Upyard to get a new one")
+			logger.Warn("the setup code deadline has passed; finish any active form session or restart Upyard for a new code")
 		case err := <-errCh:
 			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				runErr = err

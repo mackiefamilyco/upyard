@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -526,6 +527,9 @@ func TestHealthcheckSubcommand(t *testing.T) {
 	tlsCfg, err := healthcheckTLSConfig(certPath)
 	if err != nil {
 		t.Fatalf("healthcheckTLSConfig: %v", err)
+	}
+	if tlsCfg.MinVersion != tls.VersionTLS13 {
+		t.Fatal("healthcheck must require TLS 1.3")
 	}
 	if tlsCfg.InsecureSkipVerify {
 		t.Fatal("healthcheckTLSConfig must not set InsecureSkipVerify")
