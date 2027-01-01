@@ -1,3 +1,41 @@
+# Upyard™ by SteadyHarden
+
+**A central dashboard for Uptime Kuma.** See all your Uptime Kuma instances on one page.
+
+Upyard is a free, open-source (MIT) dashboard you host yourself, in one Docker container or as a single binary. It's read-only, so it never changes anything in Uptime Kuma.
+
+**[Jump to Quick Start](#quick-start)** · [Documentation](#documentation) · [Security](SECURITY.md)
+
+## What's in v0.1.0
+
+v0.1.0 is an early release.
+
+- **All your instances on one page**, with monitors and total counts across every instance.
+- **Honest status:** if an instance can't be reached or its data is stale, its monitors show as Unknown, never Up.
+- **Down-only filter**, plus filtering by instance, collapsible groups and a compact view.
+- **Heartbeat bars**, last-checked times and certificate expiry warnings.
+- **Wall/TV mode** with large, auto-refreshing tiles.
+- **Down count in the browser tab**, and optional desktop notifications while the tab is open.
+- **Connection test** with clear errors for each instance.
+- **Sign-in with a password**, optional passkeys and 2FA with recovery codes, and command-line recovery if you're locked out.
+- **Setup wizard** (`upyard init`), per-user time zones, and light and dark themes on desktop and phone.
+- **Read-only MCP server** so an MCP client can read monitoring status without changing anything.
+- **Optional update notices**, checked once a day. Off by default.
+
+## How it connects
+
+Upyard reads each instance's Prometheus `/metrics` endpoint with an API key. It can't add, change, pause or delete monitors.
+
+Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
+
+Put it behind your own HTTPS with a reverse proxy such as Caddy, Traefik or nginx; see the [Reverse Proxy Guide](docs/reverse-proxy.md).
+
+Community-supported via GitHub issues. No SLA or guaranteed response time.
+
+Upyard by SteadyHarden is an independent project by Mackie Family Co. LLC. It is not affiliated with, endorsed by, or sponsored by Uptime Kuma or its maintainers.
+
+## Screenshots (demo data)
+
 <p align="center">
   <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
