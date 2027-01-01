@@ -527,15 +527,7 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	if user == "" {
 		user = config.DefaultAuthUsername
 	}
-	password := askValidated("Admin password (input hidden):", true, func(answer string) error {
-		if answer == "" {
-			return errors.New("password must not be empty")
-		}
-		if len(answer) > auth.MaxPasswordBytes {
-			return fmt.Errorf("password exceeds maximum length of %d bytes", auth.MaxPasswordBytes)
-		}
-		return nil
-	})
+	password := askValidated("Admin password (input hidden):", true, validAdminPassword)
 	confirm := ask("Confirm admin password (input hidden):", true)
 	if inputErr != nil {
 		return inputErr
@@ -707,19 +699,7 @@ func askInstance(
 	num int,
 	out io.Writer,
 ) (map[string]any, string, []byte, error) {
-	name := askValidated("Instance name:", false, func(answer string) error {
-		if len(answer) == 0 || len(answer) > 64 {
-			return errors.New("name must be 1-64 characters")
-		}
-		for _, r := range answer {
-			switch {
-			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
-			default:
-				return errors.New("name must match [A-Za-z0-9._-]")
-			}
-		}
-		return nil
-	})
+	name := askValidated("Instance name:", false, validInstanceName)
 
 	allowHTTP := false
 	var rawURL string
@@ -830,6 +810,34 @@ func validLinkURL(answer string) error {
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
 		return errors.New("link_url must not contain a query string or fragment")
+	}
+	return nil
+}
+
+// validInstanceName is the instance name rule shared by the wizard and the
+// browser setup.
+func validInstanceName(answer string) error {
+	if len(answer) == 0 || len(answer) > 64 {
+		return errors.New("name must be 1-64 characters")
+	}
+	for _, r := range answer {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return errors.New("name must match [A-Za-z0-9._-]")
+		}
+	}
+	return nil
+}
+
+// validAdminPassword is the password rule shared by the wizard and the
+// browser setup.
+func validAdminPassword(answer string) error {
+	if answer == "" {
+		return errors.New("password must not be empty")
+	}
+	if len(answer) > auth.MaxPasswordBytes {
+		return fmt.Errorf("password exceeds maximum length of %d bytes", auth.MaxPasswordBytes)
 	}
 	return nil
 }
