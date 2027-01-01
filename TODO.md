@@ -6,6 +6,11 @@
 - [x] Monitor search (`q=`) and tag filter (`tag=`) combined with instance and Down only filters, preserved across auto-refresh.
 - [x] Filter follow-ups: tag list refreshed from `/api/status` (`all_tags`), unknown tags stay selected, wall mode ignores `q`/`tag`, server/JS search sanitising aligned, empty state updated in place, `unavailable` uptime never labelled last known.
 
+## v0.2.0 browser first-run setup (unreleased, branch feat/v0.2.0-setup)
+
+- [x] Part 1: `upyard init` split into prepare/commit stages; `internal/setup` (detection, one-time code, expiry, lockout, single-use gate); `webInstall` transactional creation with tests; code announcement helper (logs only).
+- [ ] Part 2: wire detection into `upyard serve` (setup-only handler, everything else refused/redirected, health as the container needs), setup page and static assets with CSRF and Origin checks, cookie Secure per https setting, data-dir option for the read-only container, explicit opt-in design for "config exists, no auth store", container docs, final docs pass.
+
 ## v0.2.0 webhook alerts (unreleased, branch feat/v0.2.0-alerts)
 
 - [x] (a) Config (`alerts` object, off by default), private secret file loading, destination validation, locked-down POST-only client with dial-time address policy and payload builders. Nothing wired into polling; nothing sent.

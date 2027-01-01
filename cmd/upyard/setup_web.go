@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/mackiefamilyco/upyard/internal/authstore"
 	"github.com/mackiefamilyco/upyard/internal/config"
@@ -124,4 +126,12 @@ func (w webInstance) build(num int) (map[string]any, string, []byte, error) {
 		}
 	}
 	return inst, keyFile, []byte(w.APIKey + "\n"), nil
+}
+
+// announceSetupCode prints the one-time setup code to the log stream. This is
+// the only place the code is ever shown: never the web UI, never a file.
+func announceSetupCode(logger *slog.Logger, code string, expires time.Time) {
+	logger.Warn("first-run setup is open: enter this one-time setup code in the browser to create the admin account; anyone who can read these logs can claim setup, so keep the listener on a trusted network until it is done",
+		slog.String("setup_code", code),
+		slog.Time("expires_at", expires.UTC()))
 }

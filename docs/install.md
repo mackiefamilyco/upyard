@@ -78,6 +78,23 @@ Use a current browser for `http://localhost` and HTTPS elsewhere. If the browser
 
 Sign in at <http://localhost:8080> as `admin`. The installed binary is `/usr/local/bin/upyard`. Back up all four files under `/etc/upyard` (`config.json`, `password.hash`, `store.key`, `kuma.key`) together with `/var/lib/upyard` (`audit.log`, rotated logs, `auth.json` once written, and its backups).
 
+### Browser first-run setup (v0.2.0, in progress)
+
+The server-side foundation is in place; the setup page itself, the `serve` wiring and the container integration follow in the next part, so **`upyard serve` still stops with an error when the config is missing** in this build.
+
+Planned rules, already enforced by the tested core:
+
+| Startup state | Result |
+| --- | --- |
+| No config file, none of `auth.json` / `store.key` beside it or in the data directory | Setup mode |
+| Config file exists (valid, corrupt, unreadable, dangling link, any auth mode, with or without an auth store) | Normal startup, never setup |
+| No config file but `auth.json` or `store.key` exists | Refused; restore the config or move the leftovers |
+| Config path cannot be inspected | Refused |
+
+A config that exists without an auth store is **not** reopened for setup: a hand-written or older config cannot be told apart from a missing data volume, and reopening it could replace an admin. Recreate the store with [recovery](recovery.md), or use `upyard init` for a new install.
+
+Setup mode prints a one-time code (160 bits, from `crypto/rand`, only its hash kept in memory) to the logs. It expires after 60 minutes, five wrong entries lock entry for 15 minutes, twenty burn the code, and a restart prints a new one. **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** The files written are the same as `upyard init` writes (`0600` files, `0700` directories, rollback on any failure).
+
 ## Option 2: Docker / Docker Compose (Hardened)
 
 [Build from source](#build-from-source) or [verify the signed image](manual/upgrades.md#verify-the-image).

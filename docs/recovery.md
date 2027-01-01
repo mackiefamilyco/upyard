@@ -44,6 +44,10 @@ docker start upyard
 For a password reset, enter and confirm the temporary password on stdin. Recovery requires exclusive access, preserves the store key and second factors, and forces a password change at next login. Stopping the server clears in-memory sessions.
 
 
+## Browser first-run setup (v0.2.0, in progress)
+
+Setup mode is only ever offered when **no config file exists** (and no leftover `auth.json` or `store.key`). It is never offered again once a config exists, so it cannot replace an admin or rescue a lost auth store; a restart with an existing config behaves exactly as before. If the auth store is lost, use the recovery steps below. A lost setup code needs only a restart, which prints a new one to the logs.
+
 ## How Credentials Are Stored & Reloaded
 
 In Release 0, password authentication supports two file-backed formats:

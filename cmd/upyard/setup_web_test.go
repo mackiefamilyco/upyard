@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	firstrun "github.com/mackiefamilyco/upyard/internal/setup"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,5 +193,17 @@ func TestWebInstallValidation(t *testing.T) {
 	in.Instances[0].URL, in.Instances[0].AllowHTTP = "http://kuma.lan:3001", true
 	if err := webInstall(filepath.Join(dir, "config.json"), "", in, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAnnounceSetupCodeGoesOnlyToLog(t *testing.T) {
+	var buf bytes.Buffer
+	g, code, err := firstrun.NewGate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	announceSetupCode(slog.New(slog.NewTextHandler(&buf, nil)), code, g.Expires())
+	if !strings.Contains(buf.String(), code) || !strings.Contains(buf.String(), "trusted network") {
+		t.Fatalf("log line missing code or warning: %q", buf.String())
 	}
 }
