@@ -361,7 +361,7 @@ func runAdminResetPassword(args []string, parentConfig, volumeDir string, stdin 
 	slog.SetDefault(logger)
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
-		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
+		_, _ = fmt.Fprintln(stderr, "--quick-start conflicts with config path")
 		return 2
 	}
 	cfg, unlock, err := recoveryConfig(*configFlag, *quick, volumeDir)
@@ -618,7 +618,7 @@ func runAdminRemovePasskeys(args []string, parentConfig, volumeDir string, stdou
 	slog.SetDefault(logger)
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
-		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
+		_, _ = fmt.Fprintln(stderr, "--quick-start conflicts with config path")
 		return 2
 	}
 	cfg, unlock, err := recoveryConfig(*configFlag, *quick, volumeDir)
@@ -792,7 +792,7 @@ func runAdminDisable2FA(args []string, parentConfig, volumeDir string, stdout, s
 	slog.SetDefault(logger)
 
 	if _, set := os.LookupEnv(config.EnvConfigPath); *quick && (set || parentConfig != "" || *configFlag != "") {
-		fmt.Fprintln(stderr, "--quick-start conflicts with config path")
+		_, _ = fmt.Fprintln(stderr, "--quick-start conflicts with config path")
 		return 2
 	}
 	cfg, unlock, err := recoveryConfig(*configFlag, *quick, volumeDir)
@@ -1566,12 +1566,12 @@ func runCheck(args []string, out, diag io.Writer) int {
 	var err error
 	if *quick {
 		if _, set := os.LookupEnv(config.EnvConfigPath); set || *path != "" {
-			fmt.Fprintln(diag, "--quick-start conflicts with config path")
+			_, _ = fmt.Fprintln(diag, "--quick-start conflicts with config path")
 			return 2
 		}
 		cfg.Instances, err = config.QuickInstances()
 		if err != nil {
-			fmt.Fprintln(diag, err)
+			_, _ = fmt.Fprintln(diag, err)
 			return 1
 		}
 	} else {
@@ -1582,22 +1582,22 @@ func runCheck(args []string, out, diag io.Writer) int {
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(diag, "Invalid configuration:", safeConfigError(err))
+		_, _ = fmt.Fprintln(diag, "Invalid configuration:", safeConfigError(err))
 		return 1
 	}
 	if len(cfg.Instances) == 0 {
-		fmt.Fprintln(diag, "No instances configured")
+		_, _ = fmt.Fprintln(diag, "No instances configured")
 		return 1
 	}
 	for _, inst := range cfg.Instances {
 		if msg := tlsWarning(inst); msg != "" {
-			fmt.Fprintf(diag, "%s: %s\n", inst.Name, msg)
+			_, _ = fmt.Fprintf(diag, "%s: %s\n", inst.Name, msg)
 		}
 	}
 	logger := slog.New(newLogHandler(io.Discard, nil))
 	metas, targets, clients, _, err := buildInstanceClients(cfg, logger)
 	if err != nil {
-		fmt.Fprintln(diag, "Cannot initialize clients. Check TLS CA files.")
+		_, _ = fmt.Fprintln(diag, "Cannot initialize clients. Check TLS CA files.")
 		return 1
 	}
 	store := state.NewStore(metas, cfg.PollInterval, 1)
@@ -1607,7 +1607,7 @@ func runCheck(args []string, out, diag io.Writer) int {
 	}
 	code := 0
 	for _, i := range store.Snapshot(time.Now()).Instances {
-		fmt.Fprintln(out, i.Name, i.ConnectionLabel())
+		_, _ = fmt.Fprintln(out, i.Name, i.ConnectionLabel())
 		if i.Status != state.InstanceStatusHealthy {
 			code = 1
 		}

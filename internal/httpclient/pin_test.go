@@ -55,10 +55,10 @@ func TestSelfSignedPin(t *testing.T) {
 			tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
 				a, b := net.Pipe()
 				go func() {
-					defer b.Close()
+					defer func() { _ = b.Close() }()
 					s := tls.Server(b, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})
 					if _, err := http.ReadRequest(bufio.NewReader(s)); err == nil && s.ConnectionState().ServerName == "kuma.example" {
-						io.WriteString(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+						_, _ = io.WriteString(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
 					}
 				}()
 				return a, nil

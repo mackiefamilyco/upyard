@@ -1213,9 +1213,10 @@ func TestSaveFileIfUnchangedGuardsAndSingleBackupMigration(t *testing.T) {
 				return
 			}
 			syncCalls++
-			if syncCalls == 1 {
+			switch syncCalls {
+			case 1:
 				lockedAtBackup = locked
-			} else if syncCalls == 2 {
+			case 2:
 				lockedAtRename = locked
 			}
 		}

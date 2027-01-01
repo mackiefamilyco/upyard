@@ -53,24 +53,21 @@ func newWebVirtualAuth(t *testing.T, username string, initialSignCount uint32) *
 	}
 }
 
-func pad32Bytes(b []byte) []byte {
-	out := make([]byte, 32)
-	if len(b) >= 32 {
-		copy(out, b[len(b)-32:])
-	} else {
-		copy(out[32-len(b):], b)
-	}
-	return out
-}
-
 func (v *webVirtualAuth) registrationJSON(t *testing.T, challengeB64, rpID, origin string, uv bool) json.RawMessage {
 	t.Helper()
+	pubBytes, err := v.key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pubBytes) != 65 || pubBytes[0] != 0x04 {
+		t.Fatalf("unexpected P-256 public key encoding length %d", len(pubBytes))
+	}
 	coseKey := map[int]any{
 		1:  2,
 		3:  -7,
 		-1: 1,
-		-2: pad32Bytes(v.key.PublicKey.X.Bytes()),
-		-3: pad32Bytes(v.key.PublicKey.Y.Bytes()),
+		-2: pubBytes[1:33],
+		-3: pubBytes[33:65],
 	}
 	coseBytes, err := cbor.Marshal(coseKey)
 	if err != nil {

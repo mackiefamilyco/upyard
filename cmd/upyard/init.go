@@ -54,28 +54,28 @@ func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {
-		fmt.Fprintln(stderr, "Setup stopped:", err)
+		_, _ = fmt.Fprintln(stderr, "Setup stopped:", err)
 		return 1
 	}
 	target = abs
 	data := strings.TrimSpace(*dataDir)
 	if data != "" {
 		if data, err = filepath.Abs(data); err != nil {
-			fmt.Fprintln(stderr, "Setup stopped:", err)
+			_, _ = fmt.Fprintln(stderr, "Setup stopped:", err)
 			return 1
 		}
 	}
 	if err := setup(target, data, stdin, stderr); err != nil {
-		fmt.Fprintln(stderr, "Setup stopped:", err)
+		_, _ = fmt.Fprintln(stderr, "Setup stopped:", err)
 		return 1
 	}
-	fmt.Fprintf(stderr, "Saved %s — testing Kuma connections\n", target)
+	_, _ = fmt.Fprintf(stderr, "Saved %s — testing Kuma connections\n", target)
 	code := runCheck([]string{"-config", target}, stdout, stderr)
 	if code == 0 {
-		fmt.Fprintln(stderr, "All instances answered their first check. Start Upyard with:")
-		fmt.Fprintf(stderr, "  upyard serve -config %s\n", target)
+		_, _ = fmt.Fprintln(stderr, "All instances answered their first check. Start Upyard with:")
+		_, _ = fmt.Fprintf(stderr, "  upyard serve -config %s\n", target)
 	} else {
-		fmt.Fprintln(stderr, "Some instances failed their first check; the configuration is saved. Fix the URL, key or TLS settings and re-run `upyard check`.")
+		_, _ = fmt.Fprintln(stderr, "Some instances failed their first check; the configuration is saved. Fix the URL, key or TLS settings and re-run `upyard check`.")
 	}
 	return code
 }
@@ -94,7 +94,7 @@ func publish(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
@@ -197,7 +197,7 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	terminal, isFile := in.(*os.File)
 	tty := isFile && term.IsTerminal(int(terminal.Fd()))
 	if !tty {
-		fmt.Fprintln(out, "Reading answers from stdin (non-interactive); each secret is read as one line and never echoed.")
+		_, _ = fmt.Fprintln(out, "Reading answers from stdin (non-interactive); each secret is read as one line and never echoed.")
 	}
 
 	var inputErr error
@@ -205,15 +205,15 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		if inputErr != nil {
 			return ""
 		}
-		fmt.Fprint(out, prompt, " ")
+		_, _ = fmt.Fprint(out, prompt, " ")
 		if hidden && tty {
 			var b []byte
 			b, inputErr = term.ReadPassword(int(terminal.Fd()))
-			fmt.Fprintln(out)
+			_, _ = fmt.Fprintln(out)
 			return strings.TrimRight(string(b), "\r\n")
 		}
 		line, err := reader.ReadString('\n')
-		if err != nil && !(errors.Is(err, io.EOF) && len(line) > 0) {
+		if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
 			inputErr = err
 			return ""
 		}
@@ -237,7 +237,7 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 					inputErr = fmt.Errorf("invalid answer to %q: %w", prompt, err)
 					return ""
 				}
-				fmt.Fprintln(out, "  invalid:", err)
+				_, _ = fmt.Fprintln(out, "  invalid:", err)
 				continue
 			}
 			return answer
@@ -270,17 +270,17 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 				inputErr = fmt.Errorf("invalid answer to %q: expected yes or no", prompt)
 				return false
 			}
-			fmt.Fprintln(out, "  invalid: answer 'yes' or 'no'")
+			_, _ = fmt.Fprintln(out, "  invalid: answer 'yes' or 'no'")
 		}
 	}
 
-	fmt.Fprintln(out, "This wizard writes a new Upyard configuration with private files next to it.")
+	_, _ = fmt.Fprintln(out, "This wizard writes a new Upyard configuration with private files next to it.")
 	if dataDir != "" {
-		fmt.Fprintf(out, "The auth store goes to %s (writable by the server); store.key and the API key files stay next to the config.\n", storePath)
+		_, _ = fmt.Fprintf(out, "The auth store goes to %s (writable by the server); store.key and the API key files stay next to the config.\n", storePath)
 	}
-	fmt.Fprintln(out, "The data directory must be owned by you with mode 0700 (a missing one is created that way).")
-	fmt.Fprintln(out, "Tip: give the wizard its own directory, e.g. -config ./upyard-data/config.json, instead of a shared one.")
-	fmt.Fprintln(out, "Nothing is overwritten: an existing config, auth store or store key stops the setup.")
+	_, _ = fmt.Fprintln(out, "The data directory must be owned by you with mode 0700 (a missing one is created that way).")
+	_, _ = fmt.Fprintln(out, "Tip: give the wizard its own directory, e.g. -config ./upyard-data/config.json, instead of a shared one.")
+	_, _ = fmt.Fprintln(out, "Nothing is overwritten: an existing config, auth store or store key stops the setup.")
 
 	listenAddr := askValidated("Listen address [127.0.0.1:8080] (use 0.0.0.0:8080 inside Docker):", false, func(answer string) error {
 		if answer == "" {
@@ -303,7 +303,7 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	cookieSecure := true
 	if !askYesNo("Served over HTTPS or localhost?", true) {
 		cookieSecure = false
-		fmt.Fprintln(out, "  cookie_secure stays disabled; session cookies travel unencrypted, which suits only plain-HTTP LAN setups.")
+		_, _ = fmt.Fprintln(out, "  cookie_secure stays disabled; session cookies travel unencrypted, which suits only plain-HTTP LAN setups.")
 	}
 
 	updateCheck := askYesNo("Enable automatic update checks (contacts api.github.com at most once a day)?", false)
@@ -506,7 +506,7 @@ func askInstance(
 			allowHTTP = true
 			break
 		}
-		fmt.Fprintln(out, "  keep TLS: use an https:// URL, or allow HTTP explicitly.")
+		_, _ = fmt.Fprintln(out, "  keep TLS: use an https:// URL, or allow HTTP explicitly.")
 	}
 	if *inputErr != nil {
 		return nil, "", nil, *inputErr
@@ -577,7 +577,7 @@ func askInstance(
 			inst["tls_fingerprint_sha256"] = pin
 		} else if askYesNo("Last resort: tls_skip_verify disables TLS verification and lets an attacker steal the API key. Disable verification?", false) {
 			inst["tls_skip_verify"] = true
-			fmt.Fprintln(out, "  warning: this instance will be flagged 'TLS not verified'.")
+			_, _ = fmt.Fprintln(out, "  warning: this instance will be flagged 'TLS not verified'.")
 		}
 	}
 	return inst, keyFile, keyData, nil

@@ -294,7 +294,7 @@ func isValidDomainName(s string) bool {
 		}
 		for i := 0; i < len(lbl); i++ {
 			c := lbl[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 				return false
 			}
 		}
@@ -520,9 +520,10 @@ func NewPasskeyManager(cfg PasskeyConfig, now func() time.Time) (*PasskeyManager
 		if u, perr := url.Parse(o); perr == nil {
 			hostMap[strings.ToLower(u.Host)] = struct{}{}
 			if u.Port() == "" {
-				if u.Scheme == "https" {
+				switch u.Scheme {
+				case "https":
 					hostMap[strings.ToLower(u.Host)+":443"] = struct{}{}
-				} else if u.Scheme == "http" {
+				case "http":
 					hostMap[strings.ToLower(u.Host)+":80"] = struct{}{}
 				}
 			}

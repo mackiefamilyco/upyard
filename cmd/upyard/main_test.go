@@ -1555,7 +1555,7 @@ func TestQuickStartPasswordStaysOutOfLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer volume.Close()
+	defer func() { _ = volume.Close() }()
 	var logs bytes.Buffer
 	pw := rand.Text()
 	input := strings.NewReader(pw + "\n")

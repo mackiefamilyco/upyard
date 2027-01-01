@@ -24,7 +24,7 @@ func TestQuickStart(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if _, e = LockVolume(dir); e == nil {
 		t.Fatal("second lock")
 	}
@@ -140,7 +140,7 @@ func TestQuickStartVolumeRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	t.Setenv("UPYARD_INSTANCES", "[]")
 	path := filepath.Join(dir, "initial-password")
 	if err := os.WriteFile(path, []byte("legacy"), 0600); err != nil {
@@ -168,7 +168,7 @@ func TestQuickValidationBeforeSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer v.Close()
+	defer func() { _ = v.Close() }()
 	t.Setenv("UPYARD_INSTANCES", `[{"name":"Demo","api_key_env":"KEY","url":"https://user:hidden@example.org"}]`)
 	_, err = QuickStart(v, func() (string, error) { t.Fatal("early prompt"); return "", nil })
 	if err == nil || strings.Contains(err.Error(), "hidden") || !strings.Contains(err.Error(), "userinfo") {

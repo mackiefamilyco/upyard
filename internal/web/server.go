@@ -626,7 +626,7 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, m := range inst.Monitors {
 				if m.Status == "up" || m.Status == "down" {
-					payload.Signals = append(payload.Signals, Signal{Name: metrics.SanitizeDisplayText(m.Monitor.Name), Instance: inst.Name, ID: signalID(m.Monitor), Status: string(m.Status)})
+					payload.Signals = append(payload.Signals, Signal{Name: metrics.SanitizeDisplayText(m.Name), Instance: inst.Name, ID: signalID(m.Monitor), Status: string(m.Status)})
 				}
 			}
 		}

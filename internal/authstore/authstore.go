@@ -1125,7 +1125,7 @@ func pruneBackups(path, keepPath string) error {
 // prunableOrdinary re-checks (without following symlinks) that full is
 // still a regular file and that its bounded contents are not a possible
 // pre-migration store.
-func prunableOrdinary(full string) bool {
+func prunableOrdinary(full string) (prunable bool) {
 	fi, err := os.Lstat(full)
 	if err != nil || !fi.Mode().IsRegular() {
 		return false
@@ -1134,7 +1134,11 @@ func prunableOrdinary(full string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() {
+		if f.Close() != nil {
+			prunable = false
+		}
+	}()
 	raw, _, err := readBackupSource(f, full)
 	if err != nil {
 		return false
