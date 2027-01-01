@@ -6,6 +6,8 @@ The dashboard adds `signals=all` to its existing `/api/status` request to receiv
 
 Upyard reads a single JSON configuration file specified by `-config /path/to/config.json` or the `UPYARD_CONFIG` environment variable. Unknown JSON fields are rejected at startup.
 
+`upyard serve` also accepts two setup-only settings that are not config-file fields: `-data-dir` / `UPYARD_DATA_DIR` (writable directory where browser first-run setup puts `auth.json`, e.g. `/var/lib/upyard` in the container) and `-setup-existing-config` / `UPYARD_SETUP_EXISTING_CONFIG=true` (opt-in that lets setup create the missing auth store for an existing password-mode config). See [browser first-run setup](install.md#browser-first-run-setup-v020).
+
 Use a regular config file owned by the running user (UID 65532 in Docker), mode `0600` or `0400`. Upyard rejects symlinks and any group or other permissions. The same checks apply to secret files.
 
 Secure mode uses `__Host-upyard_session` and `__Host-upyard_csrf` with `Secure`, `Path=/` and no Domain. Sign in again after upgrading if prompted. With Secure disabled the original names remain in use.

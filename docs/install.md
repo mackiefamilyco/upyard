@@ -78,22 +78,37 @@ Use a current browser for `http://localhost` and HTTPS elsewhere. If the browser
 
 Sign in at <http://localhost:8080> as `admin`. The installed binary is `/usr/local/bin/upyard`. Back up all four files under `/etc/upyard` (`config.json`, `password.hash`, `store.key`, `kuma.key`) together with `/var/lib/upyard` (`audit.log`, rotated logs, `auth.json` once written, and its backups).
 
-### Browser first-run setup (v0.2.0, in progress)
+### Browser first-run setup (v0.2.0)
 
-The server-side foundation is in place; the setup page itself, the `serve` wiring and the container integration follow in the next part, so **`upyard serve` still stops with an error when the config is missing** in this build.
-
-Planned rules, already enforced by the tested core:
+Start `upyard serve` with nothing configured and finish setup in the browser instead of running `upyard init`. `upyard init` still works exactly as before and writes identical files.
 
 | Startup state | Result |
 | --- | --- |
-| No config file, none of `auth.json` / `store.key` beside it or in the data directory | Setup mode |
-| Config file exists (valid, corrupt, unreadable, dangling link, any auth mode, with or without an auth store) | Normal startup, never setup |
+| No config file, none of `auth.json` / `store.key` beside it or in the data directory | **Setup mode** (automatic) |
+| Config file exists with `auth.mode` `none` or `trusted_proxy`, a legacy password hash, or an existing auth store | Normal startup, never setup |
+| Config file exists, `auth.mode` is `password` with an `auth.store_file` that does not exist yet, **and** the operator opts in (`-setup-existing-config` or `UPYARD_SETUP_EXISTING_CONFIG=true`) | **Setup mode for the password only**: creates the missing auth store (and `store.key` where the config names one) and changes nothing else |
+| Same as above without the opt-in | Normal startup, as before (the loader reports what is missing) |
+| Config exists and the store key file exists but the auth store does not | Refused, even with the opt-in; restore the store from a backup or see [recovery](recovery.md) |
 | No config file but `auth.json` or `store.key` exists | Refused; restore the config or move the leftovers |
-| Config path cannot be inspected | Refused |
+| Config path or a required file cannot be inspected | Refused |
 
-A config that exists without an auth store is **not** reopened for setup: a hand-written or older config cannot be told apart from a missing data volume, and reopening it could replace an admin. Recreate the store with [recovery](recovery.md), or use `upyard init` for a new install.
+A config that exists is never reopened for setup without the explicit opt-in: a hand-written or older config cannot be told apart from a missing data volume, and reopening it could replace an admin. With the opt-in the form shows the username from your config read-only, asks only for a password, and never overwrites or edits any existing file.
 
-Setup mode prints a one-time code (160 bits, from `crypto/rand`, only its hash kept in memory) to the logs. It expires after 60 minutes, five wrong entries lock entry for 15 minutes, twenty burn the code, and a restart prints a new one. **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** The files written are the same as `upyard init` writes (`0600` files, `0700` directories, rollback on any failure).
+**How it works.** Setup mode serves only the setup page, its embedded static assets and a status-only `/healthz`; every other path redirects to `/setup` (pages) or is refused with `503` (API, MCP, all non-GET methods). Upyard prints a one-time code (160 bits from `crypto/rand`; only a SHA-256 digest is kept, in memory only, never on disk) to the logs and nowhere else. Read it with `docker compose logs upyard` or the service journal. The page asks for the code first; the account and Uptime Kuma fields are not sent to the browser until the code is verified (compared in constant time). The code:
+
+- expires 60 minutes after start (a restart prints a new one); a correct code opens a form session of at most 15 minutes and cannot open a second session while the first is valid;
+- is locked out for 15 minutes after 5 wrong entries in a row, and burned after 20 wrong entries in total (restart for a new one);
+- is single-use: after a successful setup it is gone, and setup mode cannot reopen while an admin exists. Concurrent submissions are serialised, so at most one installation is created, and the next start detects the existing config and starts normally.
+
+Every form carries a CSRF token (double-submit cookie) and is also checked against the Origin / `Sec-Fetch-Site` headers. Cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` (with the `__Host-` prefix) only when `cookie_secure` / `UPYARD_COOKIE_SECURE` is true or the connection is TLS, so plain-HTTP LAN installs work. The pages use the same security headers and embedded styles as the rest of the app, with no external assets. Passwords and API keys are never placed back into HTML, not even after an error; re-enter them to retry.
+
+The form collects the admin username and password (same rules as `init`, Argon2id hash) and up to three Uptime Kuma instances (name, URL, API key in a hidden field, optional link URL, TLS options: CA file, pinned fingerprint, last-resort skip verification, or explicit plain-HTTP consent). Input goes through `upyard init`'s validators and writer, so both paths create the same files with the same modes (`0600` files, `0700` directories), ownership checks and startup-loader check. Files are never overwritten. Any failure rolls back everything this attempt created (nothing half-configured is left behind) and the form stays open for another try with the same code.
+
+**After success** `serve` shuts the setup listener down and continues in the same process with normal operation on the same address; reload and sign in. If you stop the container before finishing, the next start simply enters setup mode again because nothing was kept. If the code expires, restart the container for a new one.
+
+> **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** Bind to loopback or a trusted LAN address, and do not publish the port to the internet until you have signed in.
+
+**Read-only-root container.** Use [deploy/compose.setup.yml](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.setup.yml): the root filesystem stays read-only, `config/` is a **writable** bind mount at `/etc/upyard` (setup writes `config.json`, `store.key`, `kuma-1.key`), `data/` is a writable bind mount at `/var/lib/upyard` (setup writes `auth.json`), both owned by UID/GID `65532` with mode `0700` (prepare them with the helper in [Compose setup](#configured-deployment)), and the environment sets `UPYARD_CONFIG=/etc/upyard/config.json`, `UPYARD_DATA_DIR=/var/lib/upyard` (or `-data-dir`) and `UPYARD_LISTEN_ADDR=0.0.0.0:8080`. The container health check reports healthy during setup. After setup you may remount `config/` read-only as in `deploy/compose.wizard.yml`; the layout is identical to the wizard's. Setup refuses unsafe directories (symlinks, wrong owner or mode) with the same messages as `init`. `--quick-start` does not use browser setup.
 
 ## Option 2: Docker / Docker Compose (Hardened)
 

@@ -90,7 +90,7 @@ Upyard by SteadyHarden is an independent project by Mackie Family Co. LLC. It is
 
 > **Putting Upyard online?** Do not expose port `8080` directly to the internet — see the beginner-friendly **[Reverse Proxy Guide](docs/reverse-proxy.md)** for copy-paste **Caddy**, **Traefik**, and **nginx + certbot** setups (plus WireGuard/Tailscale and Cloudflare Access alternatives).
 
-> **v0.2.0 (in progress): browser first-run setup.** When no config exists, Upyard will offer a setup page guarded by a one-time code printed to the logs (expires after 60 minutes, single-use, lockout on wrong entries). Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done. Existing installs never enter setup mode. The page is not wired up yet; use `upyard init` today. Details: [docs/install.md](docs/install.md#browser-first-run-setup-v020-in-progress).
+> **v0.2.0: browser first-run setup.** Start `upyard serve` with no config and finish setup in the browser: Upyard prints a one-time code to its logs (`docker compose logs upyard`), the page asks for it first, then the admin account and your Uptime Kuma instance. The code expires after 60 minutes, is single-use, and wrong entries lock out. **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** Existing installs never enter setup mode, and `upyard init` works as before. For Docker use [deploy/compose.setup.yml](deploy/compose.setup.yml) (read-only root, writable `config` and `data` volumes owned by UID 65532). Which startup states enter setup, and the opt-in for a config with no auth store: [docs/install.md](docs/install.md#browser-first-run-setup-v020).
 
 ### Option 1: Plain Binary
 

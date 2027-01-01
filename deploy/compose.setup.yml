@@ -1,0 +1,52 @@
+# Browser first-run setup: start Upyard with empty config/ and data/ directories
+# and finish setup in the browser. Save as compose.yml beside config/ and data/,
+# replace <DIGEST>, prepare the directories (see docs/install.md), then run
+# docker compose up -d and read the one-time setup code with
+# docker compose logs upyard.
+#
+# Anyone who can read the container logs can claim setup, so keep the listener
+# on a trusted network until setup is done (this file binds to loopback only;
+# change the port mapping deliberately, and only to a trusted LAN address).
+#
+# The root filesystem is read-only. config/ must be WRITABLE for setup to create
+# config.json, store.key and kuma-1.key; data/ receives auth.json. After setup
+# you may switch the config mount to read_only: true (as in compose.wizard.yml)
+# and recreate the container.
+
+services:
+  upyard:
+    image: ghcr.io/mackiefamilyco/upyard:0.2.0@sha256:<DIGEST>
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:noexec,nosuid,nodev,size=16m"]
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      UPYARD_CONFIG: /etc/upyard/config.json
+      UPYARD_DATA_DIR: /var/lib/upyard
+      UPYARD_LISTEN_ADDR: 0.0.0.0:8080
+      # Plain-HTTP LAN installs work: cookies are Secure only when this is true
+      # (set it to true once Upyard is served over HTTPS).
+      UPYARD_COOKIE_SECURE: "false"
+      # Only for an existing config that asks for password sign-in but has no
+      # auth store yet (see docs/install.md). Leave unset otherwise.
+      # UPYARD_SETUP_EXISTING_CONFIG: "true"
+    volumes:
+      - type: bind
+        source: ./config
+        target: /etc/upyard
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /var/lib/upyard
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/upyard", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

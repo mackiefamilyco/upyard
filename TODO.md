@@ -9,7 +9,7 @@
 ## v0.2.0 browser first-run setup (unreleased, branch feat/v0.2.0-setup)
 
 - [x] Part 1: `upyard init` split into prepare/commit stages; `internal/setup` (detection, one-time code, expiry, lockout, single-use gate); `webInstall` transactional creation with tests; code announcement helper (logs only).
-- [ ] Part 2: wire detection into `upyard serve` (setup-only handler, everything else refused/redirected, health as the container needs), setup page and static assets with CSRF and Origin checks, cookie Secure per https setting, data-dir option for the read-only container, explicit opt-in design for "config exists, no auth store", container docs, final docs pass.
+- [x] Part 2: `serve` wiring (setup-only handler, everything else redirected or refused, `healthcheck` works during setup), setup page with CSRF and Origin checks, cookie Secure per the https setting, `-data-dir` for the read-only container, explicit opt-in (`-setup-existing-config`) for "config exists, no auth store", `deploy/compose.setup.yml`, docs, and tests (HTTP restrictions, CSRF/Origin, expiry, lockout, single use, closed setup, concurrency, partial writes, existing installs, end-to-end transition).
 
 ## v0.2.0 webhook alerts (unreleased, branch feat/v0.2.0-alerts)
 
