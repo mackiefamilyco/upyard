@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func mkdirMode(t *testing.T, path string, mode os.FileMode) {
@@ -170,8 +172,8 @@ func TestEnsurePrivateDirCreatedRecordsOnlyOwnDirs(t *testing.T) {
 	var got []string
 	for _, c := range created {
 		got = append(got, c.Path)
-		info, err := c.Parent.Lstat(c.Name)
-		if err != nil || !info.IsDir() {
+		st, err := statComponent(c.Parent, c.Name)
+		if err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			t.Errorf("recorded %s not a directory: %v", c.Path, err)
 		}
 	}
@@ -192,6 +194,85 @@ func TestEnsurePrivateDirCreatedReturnsPartialOnFailure(t *testing.T) {
 	}
 	if len(created) != 1 || created[0].Name != "a" {
 		t.Fatalf("created = %+v, want only a", created)
+	}
+}
+
+func TestEnsurePrivateDirCreatedRefusesRacedAncestorSymlink(t *testing.T) {
+	// Regression: an ancestor directory inside a world-writable non-sticky
+	// parent must not be replaceable by a symlink between the ancestor checks
+	// and the open of the deepest existing ancestor. The walk re-vets a
+	// component that turns out to be a symlink against its pinned parent, and
+	// an untrusted parent makes the swap a refusal instead of a redirect.
+	root := secureTestDir(t)
+	shared := filepath.Join(root, "shared")
+	mkdirMode(t, shared, 0o777)
+	victim := filepath.Join(root, "victim")
+	mkdirMode(t, victim, 0o700)
+	anc := filepath.Join(shared, "anc")
+	mkdirMode(t, anc, 0o700)
+
+	testBeforeDescend = func(path string) {
+		if path != anc {
+			return
+		}
+		if err := os.Remove(anc); err != nil {
+			t.Errorf("swap setup: %v", err)
+		}
+		if err := os.Symlink(victim, anc); err != nil {
+			t.Errorf("swap setup: %v", err)
+		}
+	}
+	defer func() { testBeforeDescend = nil }()
+
+	created, err := EnsurePrivateDirCreated(filepath.Join(anc, "x", "data"))
+	for _, c := range created {
+		defer c.Parent.Close()
+	}
+	if err == nil {
+		t.Fatal("expected refusal when an ancestor is swapped for a symlink")
+	}
+	if !strings.Contains(err.Error(), anc) || !strings.Contains(err.Error(), "realpath") {
+		t.Errorf("error should name the swapped component and the fix: %v", err)
+	}
+	if _, lerr := os.Lstat(filepath.Join(victim, "x")); !errors.Is(lerr, os.ErrNotExist) {
+		t.Errorf("directory created under the swapped symlink target: %v", lerr)
+	}
+	if _, lerr := os.Lstat(filepath.Join(shared, "x")); !errors.Is(lerr, os.ErrNotExist) {
+		t.Errorf("directory created beside the swapped component: %v", lerr)
+	}
+}
+
+func TestEnsurePrivateDirCreatedKeepsCreationInPinnedAncestor(t *testing.T) {
+	// A rename after an ancestor was opened cannot redirect creation: the
+	// walk holds the pinned handle of the directory it checked.
+	root := secureTestDir(t)
+	anc := filepath.Join(root, "anc")
+	mkdirMode(t, anc, 0o700)
+	moved := filepath.Join(root, "moved")
+
+	testBeforeMkdir = func(path string) {
+		if path == filepath.Join(anc, "x") {
+			if err := os.Rename(anc, moved); err != nil {
+				t.Errorf("rename setup: %v", err)
+			}
+		}
+	}
+	defer func() { testBeforeMkdir = nil }()
+
+	created, err := EnsurePrivateDirCreated(filepath.Join(anc, "x", "data"))
+	for _, c := range created {
+		defer c.Parent.Close()
+	}
+	if err == nil {
+		t.Fatal("expected the path-based final check to fail after the rename")
+	}
+	// Creation landed in the directory that was checked, now at its new path;
+	// the caller rolls the returned records back (the handles stay pinned).
+	if _, lerr := os.Lstat(filepath.Join(moved, "x", "data")); lerr != nil {
+		t.Errorf("created tree missing from the pinned directory: %v", lerr)
+	}
+	if len(created) == 0 {
+		t.Error("expected records for the created tree so the caller can roll it back")
 	}
 }
 

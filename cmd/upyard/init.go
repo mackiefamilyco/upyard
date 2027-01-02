@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
 	"github.com/mackiefamilyco/upyard/internal/auth"
@@ -92,6 +93,17 @@ func idOf(info os.FileInfo) (fileID, bool) {
 	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
 }
 
+// openDirPinned opens the directory name inside the pinned open directory
+// dir without following a symlink and returns it. The handle stays on the
+// directory that was opened even if the path is swapped later.
+func openDirPinned(dir *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name)), nil
+}
+
 // publish creates name inside root exclusively and atomically: it writes data
 // to a private temporary file in the same directory, fsyncs it, then
 // hard-links it into place. The link fails when name already exists, so an
@@ -161,21 +173,22 @@ type rollbackFile struct {
 
 type rollbackDir struct {
 	path, name string
-	parent     *os.Root
+	parent     *os.File
 	id         fileID
 	// self is an open handle on the created directory itself, so its inode
 	// cannot be reused. Nil means it could not be pinned and the directory
 	// is left alone on rollback.
-	self *os.Root
+	self *os.File
 }
 
 // addDir records a directory this run created and pins it with an open
 // handle, verified to be the directory that was created.
 func (r *rollback) addDir(m config.CreatedDir) {
 	d := rollbackDir{path: m.Path, name: m.Name, parent: m.Parent, id: fileID{dev: m.Dev, ino: m.Ino}}
-	if self, err := m.Parent.OpenRoot(m.Name); err == nil {
-		if info, err := self.Lstat("."); err == nil {
-			if id, ok := idOf(info); ok && id == d.id {
+	if self, err := openDirPinned(m.Parent, m.Name); err == nil {
+		var st unix.Stat_t
+		if err := unix.Fstat(int(self.Fd()), &st); err == nil {
+			if id := (fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}); id == d.id {
 				d.self = self
 			}
 		}
@@ -237,19 +250,21 @@ func (r *rollback) run() {
 		return pathDepth(r.dirs[i].path) > pathDepth(r.dirs[j].path)
 	})
 	for _, d := range r.dirs {
-		info, err := d.parent.Lstat(d.name)
-		if errors.Is(err, os.ErrNotExist) {
+		var st unix.Stat_t
+		err := unix.Fstatat(int(d.parent.Fd()), d.name, &st, unix.AT_SYMLINK_NOFOLLOW)
+		if errors.Is(err, unix.ENOENT) {
 			continue
 		}
 		if d.self == nil {
 			r.note("left %s in place: it could not be pinned for a safe identity check", d.path)
 			continue
 		}
-		if id, ok := idOf(info); err != nil || !ok || id != d.id || !info.IsDir() {
+		if err != nil || (fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}) != d.id || st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			r.note("left %s in place: it is no longer the directory this setup created", d.path)
 			continue
 		}
-		_ = d.parent.Remove(d.name)
+		// Remove only when empty, relative to the pinned parent handle.
+		_ = unix.Unlinkat(int(d.parent.Fd()), d.name, unix.AT_REMOVEDIR)
 	}
 	r.close()
 }
