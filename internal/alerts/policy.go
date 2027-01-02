@@ -17,9 +17,13 @@ type AddrClass int
 const (
 	// ClassPublic is a globally routable address.
 	ClassPublic AddrClass = iota
-	// ClassPrivate is RFC 1918, fc00::/7 or 100.64.0.0/10 space.
+	// ClassPrivate is RFC 1918, fc00::/7, 100.64.0.0/10 or 198.18.0.0/15
+	// space: reachable only with the per-destination private opt-in.
 	ClassPrivate
-	// ClassBlocked is never dialed, whatever the configuration says.
+	// ClassBlocked is never dialed, whatever the configuration says:
+	// loopback, link-local, unspecified, multicast, metadata, and the
+	// documentation and reserved ranges of the IANA special-purpose
+	// registries that are not globally reachable.
 	ClassBlocked
 )
 
@@ -39,14 +43,33 @@ var (
 		netip.MustParsePrefix("172.16.0.0/12"),
 		netip.MustParsePrefix("192.168.0.0/16"),
 		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("198.18.0.0/15"), // benchmarking (RFC 2544)
 		netip.MustParsePrefix("fc00::/7"),
 	}
+	// blockedPrefixes lists the IANA special-purpose registry entries that
+	// are not globally reachable and are not private/shared space, so they
+	// can never be an alert destination. Entries whose global reachability
+	// is "N/A" because it depends on an embedded address (IPv4-mapped,
+	// NAT64 64:ff9b::/96, 6to4, Teredo) are handled by unwrapping instead;
+	// 2001::/23 is not listed wholesale because globally reachable services
+	// (AMT, AS112, ORCHIDv2) and Teredo live inside it.
 	blockedPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
 		netip.MustParsePrefix("240.0.0.0/4"),    // reserved, includes broadcast
+		netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+		netip.MustParsePrefix("192.0.2.0/24"),   // TEST-NET-1 documentation
+		netip.MustParsePrefix("192.88.99.0/24"), // deprecated 6to4 relay anycast
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"), // TEST-NET-2/3 documentation
 		netip.MustParsePrefix("::/96"),          // IPv4-compatible and unspecified/loopback
 		netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64 (RFC 8215)
 		netip.MustParsePrefix("100::/64"),       // discard-only
+		netip.MustParsePrefix("100:0:0:1::/64"), // dummy prefix (RFC 9780)
+		netip.MustParsePrefix("2001:2::/48"),    // benchmarking (RFC 5180)
+		netip.MustParsePrefix("2001:db8::/32"),  // documentation
+		netip.MustParsePrefix("3fff::/20"),      // documentation (RFC 9637)
+		netip.MustParsePrefix("5f00::/16"),      // SRv6 SIDs (RFC 9602)
+		netip.MustParsePrefix("fec0::/10"),      // deprecated site-local
 		netip.MustParsePrefix("169.254.0.0/16"), // link-local v4
 		netip.MustParsePrefix("127.0.0.0/8"),    // loopback v4
 		netip.MustParsePrefix("224.0.0.0/4"),    // multicast v4

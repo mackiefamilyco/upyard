@@ -57,7 +57,7 @@ Each destination takes:
 | `topic_file` | string | ntfy | required | Path to the file holding the topic (letters, digits, `-` and `_`, at most 64 characters). Not allowed for Discord. |
 | `token_file` | string | ntfy | none | Optional path to a file holding an ntfy access token, sent as a bearer token to the configured `server` only. Not allowed for Discord. |
 | `include_monitor_names` | bool | all | `true` | When `false`, messages say "A monitor on *instance* is down" instead of naming the monitor. Monitor events are counted per instance, so "3 monitors on *instance* are down". Instance names are still sent. |
-| `allow_private_network` | bool | ntfy | `false` | Lets an ntfy server resolve to a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`). Discord always requires public addresses and ignores this key. |
+| `allow_private_network` | bool | ntfy | `false` | Lets an ntfy server resolve to a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `198.18.0.0/15` benchmarking, `fc00::/7`). Discord always requires public addresses and ignores this key. |
 | `allow_http` | bool | ntfy | `false` | Permits an `http://` ntfy `server`. Requires `allow_private_network: true`, because plain `http` is only ever sent to private addresses. Rejected for Discord. |
 | `ca_file` | string | all | none | PEM bundle of extra trusted CA certificates, for a private CA. Same rules as an instance `ca_file`: a regular file (no symlink) of at most 1 MiB, and it need not be secret. There is no option to skip TLS verification. |
 
@@ -115,7 +115,7 @@ For a server on your own network, add `"allow_private_network": true`. Only if t
 
 ### Network rules
 
-Some addresses are never reachable, whatever you set: loopback, link-local, unspecified, multicast, broadcast and the cloud metadata addresses. IPv4-mapped, NAT64, 6to4 and Teredo forms are unwrapped before the check. The check runs on the actual address of every connection attempt, so a DNS change between attempts cannot bypass it. Private ranges are refused unless `allow_private_network` is set, and never allowed for Discord. Plain `http` is accepted for ntfy only and only reaches private addresses.
+Some addresses are never reachable, whatever you set: loopback, link-local, unspecified, multicast, broadcast and the cloud metadata addresses, plus the documentation and reserved ranges of the IANA special-purpose address registries that are not globally reachable (for example `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `192.0.0.0/24`, `192.88.99.0/24` and `240.0.0.0/4` in IPv4, and `2001:db8::/32`, `3fff::/20`, `100::/64`, `100:0:0:1::/64`, `2001:2::/48`, `fec0::/10` and `5f00::/16` in IPv6). IPv4-mapped, NAT64, 6to4 and Teredo forms are unwrapped before the check, so an embedded documentation or reserved address is refused too. The check runs on the actual address of every connection attempt, so a DNS change between attempts cannot bypass it. Private ranges (RFC 1918, `100.64.0.0/10`, `198.18.0.0/15`, `fc00::/7`) are refused unless `allow_private_network` is set, and never allowed for Discord. Plain `http` is accepted for ntfy only and only reaches private addresses.
 
 The alert client sends only `POST` requests to the one configured destination, never follows redirects, ignores `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, always verifies TLS, uses short timeouts, and reads and discards at most 64 KiB of any response.
 

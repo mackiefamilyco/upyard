@@ -152,7 +152,7 @@ func NewDestination(s Spec) (Destination, error) {
 		if ip, perr := netip.ParseAddr(d.host); perr == nil {
 			switch Classify(ip) {
 			case ClassBlocked:
-				return fail("server address is never permitted (loopback, link-local, unspecified, multicast or metadata)")
+				return fail("server address is never permitted (loopback, link-local, unspecified, multicast, metadata, documentation or reserved ranges)")
 			case ClassPrivate:
 				if !s.AllowPrivateNetwork {
 					return fail("server is a private address; set allow_private_network to allow it")

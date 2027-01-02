@@ -22,6 +22,44 @@ func TestClassifyTable(t *testing.T) {
 		{"100.128.0.1", ClassPublic},
 		{"fc00::1", ClassPrivate},
 		{"fdab::1", ClassPrivate},
+		{"198.18.0.1", ClassPrivate},       // benchmarking, first address
+		{"198.19.255.255", ClassPrivate},   // benchmarking, last address
+		{"198.17.255.255", ClassPublic},    // just below benchmarking
+		{"198.20.0.1", ClassPublic},        // just above benchmarking
+		{"192.0.0.1", ClassBlocked},        // IETF protocol assignments
+		{"192.0.0.255", ClassBlocked},      // last of the /24
+		{"192.0.1.1", ClassPublic},         // just above it
+		{"192.0.2.0", ClassBlocked},        // TEST-NET-1, first address
+		{"192.0.2.255", ClassBlocked},      // TEST-NET-1, last address
+		{"192.0.1.255", ClassPublic},       // just below TEST-NET-1
+		{"192.0.3.0", ClassPublic},         // just above TEST-NET-1
+		{"198.51.100.1", ClassBlocked},     // TEST-NET-2
+		{"198.51.99.255", ClassPublic},     // just below TEST-NET-2
+		{"198.51.101.1", ClassPublic},      // just above TEST-NET-2
+		{"203.0.113.1", ClassBlocked},      // TEST-NET-3
+		{"203.0.112.255", ClassPublic},     // just below TEST-NET-3
+		{"203.0.114.1", ClassPublic},       // just above TEST-NET-3
+		{"192.88.99.1", ClassBlocked},      // deprecated 6to4 relay anycast
+		{"192.88.98.255", ClassPublic},     // just below it
+		{"192.89.0.1", ClassPublic},        // just above it
+		{"2001:db8::1", ClassBlocked},      // IPv6 documentation
+		{"2001:db8:ffff::1", ClassBlocked}, // last subnet of it
+		{"2001:db7::1", ClassPublic},       // just below
+		{"2001:db9::1", ClassPublic},       // just above
+		{"3fff::1", ClassBlocked},          // IPv6 documentation (RFC 9637)
+		{"3fff:fff::1", ClassBlocked},      // last subnet of the /20
+		{"3ffe::1", ClassPublic},           // just below
+		{"3fff:1000::1", ClassPublic},      // just above
+		{"100:0:0:1::1", ClassBlocked},     // dummy prefix (RFC 9780)
+		{"100:0:0:2::1", ClassPublic},      // just above it
+		{"2001:2::1", ClassBlocked},        // IPv6 benchmarking
+		{"2001:2:0:1::1", ClassBlocked},    // inside the /48
+		{"2001:3::1", ClassPublic},         // just above (AMT anycast space)
+		{"5f00::1", ClassBlocked},          // SRv6 SIDs
+		{"5f01::1", ClassPublic},           // just above
+		{"fec0::1", ClassBlocked},          // deprecated site-local
+		{"febf::1", ClassPublic},           // just below
+		{"fed0::1", ClassPublic},           // just above
 		{"127.0.0.1", ClassBlocked},
 		{"127.255.255.254", ClassBlocked},
 		{"::1", ClassBlocked},
@@ -65,6 +103,15 @@ func TestClassifyTable(t *testing.T) {
 		// Teredo: server 8.8.8.8, client obfuscated 127.0.0.1 -> 80ff:fffe
 		{"2001:0:808:808::80ff:fffe", ClassBlocked},
 		{"2001:0:808:808::f7f5:fff6", ClassPublic}, // client 8.10.0.9
+		// Special-purpose ranges apply to embedded IPv4 too.
+		{"::ffff:192.0.2.1", ClassBlocked},   // mapped documentation
+		{"::ffff:198.18.0.1", ClassPrivate},  // mapped benchmarking
+		{"64:ff9b::c000:201", ClassBlocked},  // NAT64-wrapped TEST-NET-1
+		{"64:ff9b::c612:1", ClassPrivate},    // NAT64-wrapped benchmarking
+		{"2002:c000:201::1", ClassBlocked},   // 6to4-wrapped TEST-NET-1
+		{"2002:c612:1::1", ClassPrivate},     // 6to4-wrapped benchmarking
+		{"2002:c058:6301::1", ClassBlocked},  // 6to4-wrapped deprecated relay anycast
+		{"2001:0:c000:201::1", ClassBlocked}, // Teredo server TEST-NET-1 (flags 0, port 0)
 	}
 	for _, c := range cases {
 		got := Classify(netip.MustParseAddr(c.addr))
@@ -93,6 +140,24 @@ func TestDialPolicy(t *testing.T) {
 		{"private allowed", dialPolicy{allowPrivate: true}, "10.0.0.1:443", true},
 		{"cgnat allowed", dialPolicy{allowPrivate: true}, "100.64.0.9:443", true},
 		{"ula allowed", dialPolicy{allowPrivate: true}, "[fd12::1]:443", true},
+		{"benchmarking needs opt-in", dialPolicy{}, "198.18.0.1:443", false},
+		{"benchmarking last address needs opt-in", dialPolicy{}, "198.19.255.255:443", false},
+		{"benchmarking allowed", dialPolicy{allowPrivate: true}, "198.18.0.1:443", true},
+		{"benchmarking allowed", dialPolicy{allowPrivate: true}, "198.19.255.255:443", true},
+		{"documentation never", dialPolicy{allowPrivate: true}, "192.0.2.1:443", false},
+		{"documentation never", dialPolicy{allowPrivate: true}, "192.0.2.255:443", false},
+		{"protocol assignments never", dialPolicy{allowPrivate: true}, "192.0.0.9:443", false},
+		{"test-net-2 never", dialPolicy{allowPrivate: true}, "198.51.100.1:443", false},
+		{"test-net-3 never", dialPolicy{allowPrivate: true}, "203.0.113.1:443", false},
+		{"6to4 relay anycast never", dialPolicy{allowPrivate: true}, "192.88.99.1:443", false},
+		{"v6 documentation never", dialPolicy{allowPrivate: true}, "[2001:db8::1]:443", false},
+		{"v6 documentation never", dialPolicy{allowPrivate: true}, "[2001:db8:ffff::1]:443", false},
+		{"v6 documentation 3fff never", dialPolicy{allowPrivate: true}, "[3fff::1]:443", false},
+		{"v6 dummy prefix never", dialPolicy{allowPrivate: true}, "[100:0:0:1::1]:443", false},
+		{"v6 benchmarking never", dialPolicy{allowPrivate: true}, "[2001:2::1]:443", false},
+		{"srv6 sid never", dialPolicy{allowPrivate: true}, "[5f00::1]:443", false},
+		{"site-local never", dialPolicy{allowPrivate: true}, "[fec0::1]:443", false},
+		{"mapped documentation never", dialPolicy{allowPrivate: true}, "[::ffff:192.0.2.1]:443", false},
 		{"loopback never", dialPolicy{allowPrivate: true}, "127.0.0.1:443", false},
 		{"metadata never", dialPolicy{allowPrivate: true}, "169.254.169.254:80", false},
 		{"alibaba never", dialPolicy{allowPrivate: true}, "100.100.100.200:80", false},

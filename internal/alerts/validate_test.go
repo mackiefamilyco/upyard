@@ -144,6 +144,16 @@ func TestNewDestination(t *testing.T) {
 		{Label: "x", Type: TypeNtfy, Server: "https://127.0.0.1", Topic: topic, AllowPrivateNetwork: true},
 		{Label: "x", Type: TypeNtfy, Server: "https://169.254.169.254", Topic: topic, AllowPrivateNetwork: true},
 		{Label: "x", Type: TypeNtfy, Server: "https://10.0.0.5", Topic: topic},
+		{Label: "x", Type: TypeNtfy, Server: "https://198.18.0.1", Topic: topic},                               // benchmarking needs the opt-in too
+		{Label: "x", Type: TypeNtfy, Server: "https://192.0.2.1", Topic: topic, AllowPrivateNetwork: true},     // documentation never
+		{Label: "x", Type: TypeNtfy, Server: "https://198.51.100.1", Topic: topic, AllowPrivateNetwork: true},  // TEST-NET-2 never
+		{Label: "x", Type: TypeNtfy, Server: "https://203.0.113.1", Topic: topic, AllowPrivateNetwork: true},   // TEST-NET-3 never
+		{Label: "x", Type: TypeNtfy, Server: "https://192.0.0.9", Topic: topic, AllowPrivateNetwork: true},     // protocol assignments never
+		{Label: "x", Type: TypeNtfy, Server: "https://192.88.99.1", Topic: topic, AllowPrivateNetwork: true},   // deprecated relay anycast never
+		{Label: "x", Type: TypeNtfy, Server: "https://[2001:db8::1]", Topic: topic, AllowPrivateNetwork: true}, // v6 documentation never
+		{Label: "x", Type: TypeNtfy, Server: "https://[3fff::1]", Topic: topic, AllowPrivateNetwork: true},     // v6 documentation never
+		{Label: "x", Type: TypeNtfy, Server: "https://[fec0::1]", Topic: topic, AllowPrivateNetwork: true},     // site-local never
+		{Label: "x", Type: TypeNtfy, Server: "https://[5f00::1]", Topic: topic, AllowPrivateNetwork: true},     // SRv6 SIDs never
 		{Label: "x", Type: TypeNtfy, Server: "https://ntfy.example.org", Topic: topic, CAFile: "/nonexistent/ca.pem"},
 	}
 	for i, s := range bad {
@@ -156,5 +166,9 @@ func TestNewDestination(t *testing.T) {
 	h, err := NewDestination(Spec{Label: "lan", Type: TypeNtfy, Server: "http://10.0.0.5", Topic: topic, Token: secret.New("tk_x"), AllowHTTP: true, AllowPrivateNetwork: true})
 	if err != nil || !h.PlainHTTP() || !strings.Contains(h.StartupWarning(), "unencrypted") || !strings.Contains(h.StartupWarning(), "token") {
 		t.Fatalf("http ntfy: %v %q", err, h.StartupWarning())
+	}
+	bench, err := NewDestination(Spec{Label: "bench", Type: TypeNtfy, Server: "https://198.18.0.1", Topic: topic, AllowPrivateNetwork: true})
+	if err != nil || !bench.AllowPrivateNetwork() {
+		t.Fatalf("benchmarking range with opt-in: %v", err)
 	}
 }
