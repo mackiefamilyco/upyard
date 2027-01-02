@@ -23,8 +23,39 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+
       - name: Build container image (local only, never pushed)
         run: docker build --tag upyard:ci-scan .
+
+      - name: Build multi-platform image and verify each platform binary architecture
+        run: |
+          set -euo pipefail
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --output type=oci,dest=upyard-multi.oci.tar .
+          if ! command -v skopeo >/dev/null; then
+            apt-get download skopeo
+            dpkg-deb -x skopeo_*.deb "$RUNNER_TEMP/skopeo"
+            export PATH="$RUNNER_TEMP/skopeo/usr/bin:$PATH"
+          fi
+          declare -A want=( [amd64]="x86-64" [arm64]="aarch64" )
+          for arch in amd64 arm64; do
+            tag="upyard:ci-$arch"
+            skopeo --override-os linux --override-arch "$arch" copy \
+              oci-archive:upyard-multi.oci.tar "docker-archive:ci-image-$arch.tar:$tag"
+            docker load --input "ci-image-$arch.tar"
+            id=$(docker create --platform "linux/$arch" "$tag")
+            docker cp "$id:/usr/local/bin/upyard" "upyard-ci-$arch"
+            docker rm "$id"
+            info="$(file -b "upyard-ci-$arch")"
+            echo "linux/$arch image binary: $info"
+            grep -qi -- "${want[$arch]}" <<<"$info"
+            go version -m "upyard-ci-$arch" | grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard'
+          done
 
       - name: Scan container image with Trivy (HIGH, CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

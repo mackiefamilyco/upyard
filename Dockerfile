@@ -19,9 +19,15 @@ COPY internal/ ./internal/
 COPY web/ ./web/
 
 COPY scripts/notices.sh ./scripts/
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
-ARG VERSION=0.1.0-dev
+# Declare TARGETOS/TARGETARCH/TARGETVARIANT without defaults: BuildKit fills
+# them from the requested target platform for every --platform entry, so each
+# image in a multi-platform build gets a correctly cross-compiled binary. A
+# default value here (e.g. ARG TARGETARCH=amd64) silently overrides the
+# per-platform value and ships amd64 binaries under every architecture label.
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
+ARG VERSION=0.1.1-dev
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=${VERSION}" -o /out/upyard ./cmd/upyard
@@ -30,7 +36,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} bash scripts/notices.sh 
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
-ARG VERSION=0.1.0-dev
+ARG VERSION=0.1.1-dev
 
 LABEL org.opencontainers.image.title="Upyard, by SteadyHarden" \
       org.opencontainers.image.description="Read-only central dashboard for Uptime Kuma" \

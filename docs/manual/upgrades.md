@@ -59,6 +59,8 @@ An unsupported time zone stored for one user (for example `US/Eastern`, accepted
 
 Install Cosign and substitute the 64 hex digits from the release notes. Match the workflow identity, tag and GitHub issuer on both checks. The signed subject is the multi-platform index. Cosign attaches separate SPDX attestations for amd64 and arm64 to that index digest.
 
+> **v0.1.0 arm64 artifacts are broken:** the published v0.1.0 linux/arm64 image and the `upyard-linux-arm64` release asset both contained an amd64 binary. Run v0.1.1 or later on arm64 hosts; the v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
+
 ```bash
 ref='ghcr.io/mackiefamilyco/upyard@sha256:<DIGEST>'
 identity='https://github.com/mackiefamilyco/upyard/.github/workflows/release.yml@refs/tags/v0.1.0'

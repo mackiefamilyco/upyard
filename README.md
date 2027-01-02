@@ -131,6 +131,8 @@ The wizard stops without changing anything when a file already exists or an answ
 
 The [release workflow](docs/ci.md) scans both platforms and extracts both binaries and both SPDX SBOMs from one OCI archive. Cosign attaches separate amd64 and arm64 SPDX SBOM attestations to the signed index digest. The signed Linux amd64 and arm64 image is planned for Saturday, January 2, 2027, alongside the public v0.1.0 release. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
 
+> **v0.1.0 arm64 artifacts are broken:** the published v0.1.0 linux/arm64 image and the `upyard-linux-arm64` release asset both contained an amd64 binary (see the v0.1.1 changelog entry). Use v0.1.1 or later on arm64 hosts; the v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
+
 Create a metrics API key in Uptime Kuma under **Settings → API Keys**. In Bash, replace the digest and enter an HTTPS origin without a trailing slash. The first command runs interactively. Enter and confirm the dashboard password, wait for startup, then press Ctrl-C once to stop the foreground server. If Docker reports an interrupt (130), the script checks the initialization marker before restarting detached. The final check tests Uptime Kuma connectivity using the container environment while Upyard holds the volume lock.
 
 ```bash

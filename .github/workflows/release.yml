@@ -17,6 +17,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+
       - name: Build release container image
         id: build
         run: |
@@ -39,10 +44,28 @@ jobs:
             docker cp "$id:/usr/local/bin/upyard" "upyard-linux-$arch"
             docker cp "$id:/usr/share/doc/upyard/THIRD_PARTY_NOTICES.txt" "notices-$arch"
             docker rm "$id"
+            info="$(file -b "upyard-linux-$arch")"
+            echo "linux/$arch image binary: $info"
+            case "$arch" in
+              amd64) grep -qi -- "x86-64" <<<"$info" ;;
+              arm64) grep -qi -- "aarch64" <<<"$info" ;;
+            esac
           done
           cmp notices-amd64 notices-arm64
           mv notices-amd64 THIRD_PARTY_NOTICES.txt
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release asset architectures
+        run: |
+          set -euo pipefail
+          declare -A want=( [amd64]="x86-64" [arm64]="aarch64" )
+          for arch in amd64 arm64; do
+            bin="upyard-linux-$arch"
+            info="$(file -b "$bin")"
+            echo "$bin: $info"
+            grep -qi -- "${want[$arch]}" <<<"$info"
+            go version -m "$bin" | grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard'
+          done
 
       - name: Scan amd64 release image with Trivy (HIGH, CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -121,6 +144,25 @@ jobs:
     steps:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+      - name: Verify release asset architectures before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name release-assets
+          sha256sum -c SHA256SUMS
+          declare -A want=( [amd64]="x86-64" [arm64]="aarch64" )
+          for arch in amd64 arm64; do
+            bin="upyard-linux-$arch"
+            info="$(file -b "$bin")"
+            echo "$bin: $info"
+            grep -qi -- "${want[$arch]}" <<<"$info"
+            go version -m "$bin" | grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard'
+          done
       - name: Publish the OCI index and sign by digest
         id: publish
         env:

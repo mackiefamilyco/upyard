@@ -6,7 +6,7 @@ import "strings"
 
 // Version is the build version string reported in outbound HTTP User-Agent
 // headers and MCP serverInfo. Override at build time using -ldflags "-X".
-var Version = "0.1.0-dev"
+var Version = "0.1.1-dev"
 
 // UserAgent returns the HTTP User-Agent header value used for outbound polling.
 func UserAgent() string {

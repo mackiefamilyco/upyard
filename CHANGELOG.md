@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.1 (planned)
+
+### Release artifact architecture
+
+- fix: linux/arm64 image and release binary contained an amd64 binary. The multi-platform index published for v0.1.0 listed linux/amd64 and linux/arm64, but the image labeled linux/arm64 — and the `upyard-linux-arm64` release asset extracted from it — both carried the same x86_64 binary as amd64 (SHA-256 `de807d77ded22cf0afb2fa7a52630b8a551dd2927eca715f6796bf59415b2bf7`), so arm64 hosts could not run it. Root cause: the Dockerfile declared `ARG TARGETOS=linux` and `ARG TARGETARCH=amd64` with default values in the builder stage, which override BuildKit's automatic per-platform values; every platform was cross-compiled with `GOARCH=amd64`. The Dockerfile now declares `ARG TARGETOS`, `ARG TARGETARCH` and `ARG TARGETVARIANT` without defaults so each `--platform` entry in a multi-platform build gets a binary compiled for its real target (`CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH`). The release workflow now hard-fails before publishing unless every extracted binary matches its labeled architecture (`file` plus `go version -m`), both in the release-image job and again in the publish job, and the Container Security workflow builds the multi-platform image on every PR and main build and applies the same per-platform architecture check, so a wrong-architecture binary fails CI instead of shipping.
+- The published v0.1.0 linux/arm64 artifacts are broken (see above): use v0.1.1 or later on arm64, and treat the v0.1.0 `upyard-linux-arm64` asset as amd64-only. The v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
+
 ## v0.1.0 (planned for January 2, 2027)
 
 ### Docker wizard documentation

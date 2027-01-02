@@ -23,6 +23,7 @@ Runs on `push` (`main`, `v*`) and `pull_request` (`main`):
 Always runs on `ubuntu-latest` (GitHub-hosted):
 
 - Builds the multi-stage container image locally (`docker build`, never pushed)
+- Builds the same Dockerfile for linux/amd64 and linux/arm64 with Buildx into a multi-platform OCI archive, extracts each platform's `upyard` binary with Skopeo without running it, and fails the job unless each binary matches its labeled architecture (`file` plus `go version -m`) — the check that catches a cross-compilation regression before it can ship
 - Runs amd64 Trivy image vulnerability scan (`HIGH,CRITICAL`, failing the job on findings)
 - Generates an SPDX JSON SBOM (`anchore/sbom-action`) and uploads it as a workflow artifact (`upyard-sbom-spdx`)
 
@@ -31,8 +32,8 @@ Always runs on `ubuntu-latest` (GitHub-hosted):
 Triggered exclusively on `push` of `v*` tags and always runs on `ubuntu-latest`:
 
 - Builds Linux amd64 and arm64 binaries and retains the multi-platform OCI archive as the `upyard-oci` artifact. The image includes Upyard’s LICENSE and Go runtime and linked module notices under `/usr/share/doc/upyard/`.
-- Buildx builds once. Skopeo selects each Linux platform from that OCI archive into a separate Docker archive. Trivy checks both for HIGH and CRITICAL vulnerabilities. The workflow generates separate SPDX SBOMs from the corresponding platform archives, extracts each binary without running it and checks that the notices match before computing SHA256SUMS.
-- The publish job alone has packages and OIDC write permissions. It copies the complete index to GHCR with `--all --preserve-digests`, verifies the published digest against the archived index and checks both Linux platforms, then signs the registry digest and uses keyless Cosign to attach the amd64 and arm64 SPDX JSON SBOMs as separate attestations to that index digest. The release job includes that digest in its notes.
+- Buildx builds once. Skopeo selects each Linux platform from that OCI archive into a separate Docker archive. Trivy checks both for HIGH and CRITICAL vulnerabilities. The workflow generates separate SPDX SBOMs from the corresponding platform archives, extracts each binary without running it and hard-fails the job unless every extracted binary matches its labeled architecture (`file` plus `go version -m`, checking both `upyard-linux-amd64` and `upyard-linux-arm64`), then checks that the notices match before computing SHA256SUMS.
+- The publish job alone has packages and OIDC write permissions. Before pushing anything it re-downloads the release assets, re-verifies SHA256SUMS and re-checks both binaries' architectures (`file` plus `go version -m`), failing the release if any check fails. It then copies the complete index to GHCR with `--all --preserve-digests`, verifies the published digest against the archived index and checks both Linux platforms, then signs the registry digest and uses keyless Cosign to attach the amd64 and arm64 SPDX JSON SBOMs as separate attestations to that index digest. The release job includes that digest in its notes.
 
 > **GitHub-hosted minutes & manual builds note:** When GitHub-hosted Actions minutes are exhausted (e.g., before monthly quota resets), the `ubuntu-latest` container workflows may queue or fail. That is expected until minutes return. Any image built manually before CI minutes return is a **manual build** (not signed by CI), and release notes and `README.md` must explicitly state that it is a manual build.
 
