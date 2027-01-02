@@ -27,8 +27,8 @@ services:
         ipv4_address: 192.0.2.10
 
   upyard:
-    # Replace <DIGEST> with the signed release index digest (64 hex characters).
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    # Pinned to the signed v0.1.1 release index digest.
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop:

@@ -66,6 +66,6 @@ CI uses Go 1.27.5 and disables credential persistence on checkout. Dependabot ch
 
 ## Release checklist
 
-- [ ] Coordinate the v0.1.1 release and its signed image (Upyard is already public; v0.1.0 was released earlier). Check the tag build, Trivy results, both SBOMs and their attestations, and notices.
+- [x] Coordinate the v0.1.1 release (done: tag on 5d967d6, signature, both architectures, attestations and checksums verified) and its signed image (Upyard is already public; v0.1.0 was released earlier). Check the tag build, Trivy results, both SBOMs and their attestations, and notices.
 - [ ] Confirm both Linux platforms and verify the index signature and both SPDX attestations below.
-- [ ] At publish time replace every `<DIGEST>` in README, docs and deployment examples with the index digest’s 64 hex characters. Keep the `sha256:` prefix and test the pinned installation.
+- [ ] At publish time pin the new version tag and the index digest’s 64 hex characters (from the release notes) in README, docs and deployment examples. Keep the `sha256:` prefix and test the pinned installation. Done for v0.1.1.

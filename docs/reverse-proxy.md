@@ -147,7 +147,7 @@ In Docker Compose, put `traefik` and `upyard` on a dedicated Docker network (`up
 
 Inside the container, Upyard listens on `0.0.0.0:8080` so Traefik can reach it over the internal Docker network, while remaining unreachable from the host or internet.
 
-> Replace `<DIGEST>` with the signed index digest hex from the release notes or [build from source](install.md#build-from-source). Replace `<your-email>` with your Let's Encrypt contact address.
+> The image is pinned to the signed v0.1.1 index digest. Replace `<your-email>` with your Let's Encrypt contact address.
 
 ### Option 2A: Traefik + Upyard Built-in Username/Password Login
 
@@ -221,8 +221,8 @@ services:
         ipv4_address: 192.0.2.10
 
   upyard:
-    # Replace <DIGEST> with the signed release index digest (64 hex characters).
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    # Pinned to the signed v0.1.1 release index digest.
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -333,8 +333,8 @@ services:
         ipv4_address: 192.0.2.10
 
   upyard:
-    # Replace <DIGEST> with the signed release index digest (64 hex characters).
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    # Pinned to the signed v0.1.1 release index digest.
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop:

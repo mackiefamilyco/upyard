@@ -1,10 +1,10 @@
 # For configurations created by upyard init -data-dir /var/lib/upyard.
 # Save as compose.yml in the deployment directory beside config/ and data/,
-# replace <DIGEST>, and run docker compose up -d.
+# and run docker compose up -d.
 
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

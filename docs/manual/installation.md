@@ -24,7 +24,7 @@ You need one **Uptime Kuma API key per instance** you want to poll:
 To use the setup wizard, go directly to [Running the wizard inside the container](#running-the-wizard-inside-the-container), which has its own Compose file. For a manually written configuration, use the example Compose file from the repository: [`deploy/compose.example.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.example.yml).
 
 1. Copy `deploy/compose.example.yml` to `compose.yml` in a new deployment directory outside the repository, and copy [`config.example.json`](https://github.com/mackiefamilyco/upyard/blob/main/config.example.json) to `config.json` next to it.
-2. Replace `<DIGEST>` with the 64-hex-character signed index digest from the release notes (see [Verify the image](upgrades.md#verify-the-image) to verify the signature).
+2. The image is pinned to the signed v0.1.1 index digest (see [Verify the image](upgrades.md#verify-the-image) to verify the signature).
 3. Prepare the bind directories as UID/GID `65532:65532` with files `0400` and the data directory `0700` (a helper command is in the [install guide](../install.md#configured-deployment)).
 4. Prepare `secrets/password.hash`, `secrets/store.key` (one per deployment, never regenerated), and one `secrets/<name>.key` per instance; the setup script in the install guide creates all of these for you.
 5. Start with `docker compose up -d`.
@@ -36,7 +36,7 @@ The Compose example runs the container read-only with all capabilities dropped, 
 If you do not want to hand-write `config.json`, run the interactive wizard in the container and mount the result read-only. The wizard only writes into real directories owned by `65532:65532` with mode `0700`; the helper below prepares `config` and `data` that way (it refuses a symlinked directory and adjusts only the directory itself, never recursively):
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
@@ -48,18 +48,18 @@ Answer `0.0.0.0:8080` when asked for the listen address. The wizard writes `conf
 If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
   --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
   "$IMAGE" check -config /etc/upyard/config.json
 ```
 
-Do not rerun the wizard over the saved files. The same `<DIGEST>` replacement applies to this command.
+Do not rerun the wizard over the saved files. The same pinned image applies to this command.
 
 #### Start Upyard after the wizard
 
-In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
+In the same deployment directory, choose **one** of the following. Use the same pinned image digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
 
 **Docker Compose (recommended).** Run this in Bash. It saves [`deploy/compose.wizard.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.wizard.yml) as `compose.yml`, refusing to overwrite an existing file, and starts Upyard.
 
@@ -70,7 +70,7 @@ set -C
 cat > compose.yml <<'YAML'
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -108,7 +108,7 @@ docker compose up -d
 **Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](password-reset.md#reset-a-forgotten-password).
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 docker run -d --name upyard --restart unless-stopped \
   --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:noexec,nosuid,nodev,size=16m \

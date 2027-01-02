@@ -136,7 +136,7 @@ The wizard stops without changing anything when a file already exists or an answ
 
 #### Local Docker quick start
 
-The [release workflow](docs/ci.md) scans both platforms and extracts both binaries and both SPDX SBOMs from one OCI archive. Cosign attaches separate amd64 and arm64 SPDX SBOM attestations to the signed index digest. The signed Linux amd64 and arm64 image ships with v0.1.1. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
+The [release workflow](docs/ci.md) scans both platforms and extracts both binaries and both SPDX SBOMs from one OCI archive. Cosign attaches separate amd64 and arm64 SPDX SBOM attestations to the signed index digest. The signed Linux amd64 and arm64 image ships with v0.1.1. The commands below pin the verified, signed multi-platform index digest of v0.1.1 (`sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c`).
 
 > **v0.1.0 arm64 artifacts are broken:** the published v0.1.0 linux/arm64 image and the `upyard-linux-arm64` release asset both contained an amd64 binary (see the v0.1.1 changelog entry). Use v0.1.1 or later on arm64 hosts; the v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
 
@@ -196,11 +196,11 @@ docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-
   "$IMAGE" check -config /etc/upyard/config.json
 ```
 
-Do not rerun the wizard over the saved files. The same `<DIGEST>` replacement applies to this command.
+Do not rerun the wizard over the saved files. The same pinned image applies to this command.
 
 #### Start Upyard after the wizard
 
-In the same deployment directory, choose **one** of the following. Replace `<DIGEST>` with the same signed index digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
+In the same deployment directory, choose **one** of the following. Use the same pinned image digest you used for the wizard. The wizard already saved its store key and API keys in `./config`, so this setup needs no `./secrets` directory.
 
 **Docker Compose (recommended).** Run this in Bash. It saves [`deploy/compose.wizard.yml`](https://github.com/mackiefamilyco/upyard/blob/main/deploy/compose.wizard.yml) as `compose.yml`, refusing to overwrite an existing file, and starts Upyard.
 
@@ -282,7 +282,7 @@ Heartbeat bars show up to 60 samples, oldest first. Tall bars mean up and shorte
 
 This section is for a manually prepared deployment and mounts `./secrets`. If you used the wizard, follow [Start Upyard after the wizard](#start-upyard-after-the-wizard) instead.
 
-Save this as `compose.yml` in a new directory. Replace `<DIGEST>` with the signed index digest as above.
+Save this as `compose.yml` in a new directory. It pins the same v0.1.1 signed index digest as above.
 
 ```yaml
 services:

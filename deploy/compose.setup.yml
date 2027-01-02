@@ -1,6 +1,6 @@
 # Browser first-run setup: start Upyard with empty config/ and data/ directories
 # and finish setup in the browser. Save as compose.yml beside config/ and data/,
-# replace <DIGEST>, prepare the directories (see docs/install.md), then run
+# prepare the directories (see docs/install.md), then run
 # docker compose up -d and read the one-time setup code with
 # docker compose logs upyard.
 #
@@ -15,7 +15,7 @@
 
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     user: "65532:65532"

@@ -27,11 +27,11 @@ Signed-in **admin** users see a dismissible "vX.Y.Z available" banner when a new
 
 1. Check the release notes for the new signed multi-platform index digest.
 2. Verify the signature if you have not already — see [Verify the image](#verify-the-image) (keyless Cosign, plus per-architecture SPDX SBOM attestations).
-3. Update the `image:` line in `compose.yml` (pin by digest: `ghcr.io/mackiefamilyco/upyard:<version>@sha256:<DIGEST>`).
+3. Update the `image:` line in `compose.yml` (pin by digest, for example v0.1.1: `ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c`). For a later release, use its new version tag and the index digest from that release's notes.
 4. `docker compose pull upyard && docker compose up -d`.
 5. Confirm with `docker compose ps`, `docker compose logs --tail 30 upyard`, and `docker compose exec upyard /usr/local/bin/upyard check`.
 
-Your data lives in the mounted config, secrets, and the data volume — the container itself is disposable. Keep every `<DIGEST>` placeholder replaced before relying on a deployment.
+Your data lives in the mounted config, secrets, and the data volume — the container itself is disposable. Always pin deployments by the signed index digest.
 
 ### Plain binary
 
@@ -57,12 +57,12 @@ An unsupported time zone stored for one user (for example `US/Eastern`, accepted
 
 ## Verify the image
 
-Install Cosign and substitute the 64 hex digits from the release notes. Match the workflow identity, tag and GitHub issuer on both checks. The signed subject is the multi-platform index. Cosign attaches separate SPDX attestations for amd64 and arm64 to that index digest.
+Install Cosign and use the v0.1.1 digest below, or for a later release substitute the 64 hex digits from that release's notes. Match the workflow identity, tag and GitHub issuer on both checks. The signed subject is the multi-platform index. Cosign attaches separate SPDX attestations for amd64 and arm64 to that index digest.
 
 > **v0.1.0 arm64 artifacts are broken:** the published v0.1.0 linux/arm64 image and the `upyard-linux-arm64` release asset both contained an amd64 binary. Run v0.1.1 or later on arm64 hosts; the v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
 
 ```bash
-ref='ghcr.io/mackiefamilyco/upyard@sha256:<DIGEST>'
+ref='ghcr.io/mackiefamilyco/upyard@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c'
 identity='https://github.com/mackiefamilyco/upyard/.github/workflows/release.yml@refs/tags/v0.1.1'
 issuer='https://token.actions.githubusercontent.com'
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"
