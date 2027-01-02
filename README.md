@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-horizontal-dark.svg">
+    <img src="assets/brand/lockup-horizontal.svg" alt="Upyard by SteadyHarden" width="360">
+  </picture>
+</p>
+
 # Upyard™ by SteadyHarden
 
 **A central dashboard for Uptime Kuma.** See all your Uptime Kuma instances on one page.
