@@ -98,7 +98,7 @@ Follow the [binary installation guide](docs/install.md#option-1-build-and-run-th
 sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 ```
 
-For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends. SIGINT or SIGTERM while setup is running stops the wizard and rolls back the files and directories it created; a forced kill (SIGKILL), a power loss, or closing the terminal can still prevent cleanup, so if any of those happens, check the temporary directory (usually `/tmp`) and delete the leftover temporary file.Use this block:
+For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends. SIGINT or SIGTERM while setup is running stops the wizard and rolls back the files and directories it created; a forced kill (SIGKILL), a power loss, or closing the terminal can still prevent cleanup, so if any of those happens, check the temporary directory (usually `/tmp`) and delete the leftover temporary file. Use this block:
 
 ```bash
 (
@@ -143,7 +143,7 @@ The [release workflow](docs/ci.md) scans both platforms and extracts both binari
 Create a metrics API key in Uptime Kuma under **Settings → API Keys**. In Bash, replace the digest and enter an HTTPS origin without a trailing slash. The first command runs interactively. Enter and confirm the dashboard password, wait for startup, then press Ctrl-C once to stop the foreground server. If Docker reports an interrupt (130), the script checks the initialization marker before restarting detached. The final check tests Uptime Kuma connectivity using the container environment while Upyard holds the volume lock.
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 (
 set +x
 IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
@@ -175,7 +175,7 @@ Open <http://localhost:8080> as `admin`. Docker administrators can inspect envir
 For a configured deployment you can also run the interactive wizard inside the container. It writes `config.json`, `store.key`, and `kuma-1.key` (all mode `0600`) into a config directory you mount, refusing to touch existing files; enter `0.0.0.0:8080` as the listen address when asked. The wizard only writes into real directories owned by `65532:65532` with mode `0700` — prepare `config` and `data` with the same helper as in [Compose setup](docs/install.md#configured-deployment) (it refuses a symlinked directory and adjusts only the directory itself, never recursively, so an existing deployment's files are untouched) and run:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
@@ -189,7 +189,7 @@ The generated config references `store.key` and the API key files relatively, ne
 If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
   --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
@@ -211,7 +211,7 @@ set -C
 cat > compose.yml <<'YAML'
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -249,7 +249,7 @@ docker compose up -d
 **Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](docs/manual/password-reset.md#reset-a-forgotten-password).
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c"
 docker run -d --name upyard --restart unless-stopped \
   --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
@@ -287,7 +287,7 @@ Save this as `compose.yml` in a new directory. Replace `<DIGEST>` with the signe
 ```yaml
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:b19f38d2752e73d7cbcba2397fc8be6eba78780f32cfebb0d528407f4f14c94c
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
