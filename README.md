@@ -9,7 +9,7 @@
 
 **A central dashboard for Uptime Kuma.** See all your Uptime Kuma instances on one page.
 
-Upyard is a free, open-source (MIT) dashboard you host yourself, in one Docker container or as a single binary. It's read-only, so it never changes anything in Uptime Kuma.
+Upyard is a free, open-source (MIT) dashboard you host yourself, in one Docker container or as a single binary. Upyard is read-only toward your Uptime Kuma instances. By default, it contacts only those instances. It also contacts api.github.com if you enable update_check, and sends messages to the Discord or ntfy destinations you configure if you enable alerts. Both are off by default.
 
 **[Jump to Quick Start](#quick-start)** · [Documentation](#documentation) · [Security](SECURITY.md)
 
@@ -32,8 +32,6 @@ v0.1.0 is an early release.
 ## How it connects
 
 Upyard reads each instance's Prometheus `/metrics` endpoint with an API key. It can't add, change, pause or delete monitors.
-
-Upyard contacts only your Uptime Kuma instances, plus api.github.com if you enable update_check.
 
 Put it behind your own HTTPS with a reverse proxy such as Caddy, Traefik or nginx; see the [Reverse Proxy Guide](docs/reverse-proxy.md).
 
