@@ -58,7 +58,9 @@ func TestClassifyTable(t *testing.T) {
 		{"2001:4:112::1", ClassPublic},                            // AS112-v6, globally reachable
 		{"2001:20::1", ClassBlocked},                              // ORCHIDv2 (RFC 7343), first address
 		{"2001:2f:ffff:ffff:ffff:ffff:ffff:ffff", ClassBlocked},   // last address of the /28
-		{"2001:1f:ffff:ffff:ffff:ffff:ffff:ffff", ClassPublic},    // just below it
+		{"2001:f:ffff:ffff:ffff:ffff:ffff:ffff", ClassPublic},     // just below deprecated ORCHID
+		{"2001:10::", ClassBlocked},                               // deprecated ORCHID (RFC 4843), first address
+		{"2001:1f:ffff:ffff:ffff:ffff:ffff:ffff", ClassBlocked},   // last address of 2001:10::/28
 		{"2001:30::1", ClassPublic},                               // just above it
 		{"5f00::1", ClassBlocked},                                 // SRv6 SIDs
 		{"5f01::1", ClassPublic},                                  // just above
@@ -97,6 +99,19 @@ func TestClassifyTable(t *testing.T) {
 		{"::ffff:8.8.8.8", ClassPublic},
 		{"::ffff:0.0.0.0", ClassBlocked},
 		{"::ffff:255.255.255.255", ClassBlocked},
+		// IPv4-translated ::ffff:0:0:0/96
+		{"::ffff:0:7f00:1", ClassBlocked},
+		{"::ffff:0:127.0.0.1", ClassBlocked},
+		{"::ffff:0:a00:1", ClassPrivate},
+		{"::ffff:0:c0a8:1", ClassPrivate},
+		{"::ffff:0:a9fe:a9fe", ClassBlocked}, // metadata
+		{"::ffff:0:a9fe:1", ClassBlocked},    // link-local
+		{"::ffff:0:808:808", ClassPublic},
+		{"::ffff:0:c000:201", ClassBlocked}, // documentation
+		{"::ffff:1:808:808", ClassPublic},   // adjacent: group 6 nonzero
+		{"0:0:0:1:ffff:0:808:808", ClassPublic},
+		{"::fffe:0:808:808", ClassPublic},
+		{"::ffff:0:0:0", ClassBlocked}, // embeds 0.0.0.0
 		// NAT64
 		{"64:ff9b::7f00:1", ClassBlocked},
 		{"64:ff9b::a9fe:a9fe", ClassBlocked},

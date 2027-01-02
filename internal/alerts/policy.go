@@ -52,8 +52,11 @@ var (
 	// is "N/A" because it depends on an embedded address (IPv4-mapped,
 	// NAT64 64:ff9b::/96, 6to4, Teredo) are handled by unwrapping instead;
 	// 2001::/23 is not listed wholesale because globally reachable services
-	// (AMT, AS112) and Teredo live inside it — ORCHIDv2 (2001:20::/28) is
-	// not globally reachable, so it is listed explicitly.
+	// (AMT, AS112) and Teredo live inside it. Deprecated ORCHID (2001:10::/28)
+	// and ORCHIDv2 (2001:20::/28) are listed explicitly: IANA lists ORCHIDv2
+	// as globally reachable, but it carries endpoint identifiers (hashes)
+	// and is not meant to be routed as a normal destination, so Upyard
+	// blocks it anyway.
 	blockedPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
 		netip.MustParsePrefix("240.0.0.0/4"),    // reserved, includes broadcast
@@ -67,6 +70,7 @@ var (
 		netip.MustParsePrefix("100::/64"),       // discard-only
 		netip.MustParsePrefix("100:0:0:1::/64"), // dummy prefix (RFC 9780)
 		netip.MustParsePrefix("2001:2::/48"),    // benchmarking (RFC 5180)
+		netip.MustParsePrefix("2001:10::/28"),   // deprecated ORCHID (RFC 4843)
 		netip.MustParsePrefix("2001:20::/28"),   // ORCHIDv2 (RFC 7343)
 		netip.MustParsePrefix("2001:db8::/32"),  // documentation
 		netip.MustParsePrefix("3fff::/20"),      // documentation (RFC 9637)
@@ -79,16 +83,21 @@ var (
 	nat64Prefix  = netip.MustParsePrefix("64:ff9b::/96")
 	sixToFour    = netip.MustParsePrefix("2002::/16")
 	teredoPrefix = netip.MustParsePrefix("2001::/32")
+	// ipv4Translated is the IPv4-translated range ::ffff:0:0:0/96 (RFC 2765,
+	// RFC 6052 style); the IPv4 address is in the last 32 bits.
+	ipv4Translated = netip.MustParsePrefix("::ffff:0:0:0/96")
 )
 
 // embeddedV4 returns the IPv4 addresses an IPv6 address wraps (IPv4-mapped,
-// NAT64, 6to4, Teredo server and client), or nil.
+// NAT64, IPv4-translated, 6to4, Teredo server and client), or nil.
 func embeddedV4(a netip.Addr) []netip.Addr {
 	b := a.As16()
 	switch {
 	case a.Is4In6():
 		return []netip.Addr{a.Unmap()}
 	case nat64Prefix.Contains(a):
+		return []netip.Addr{netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})}
+	case ipv4Translated.Contains(a):
 		return []netip.Addr{netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})}
 	case sixToFour.Contains(a):
 		return []netip.Addr{netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})}
@@ -102,7 +111,7 @@ func embeddedV4(a netip.Addr) []netip.Addr {
 }
 
 // Classify returns the policy class of addr. Wrapped IPv4 forms (IPv4-mapped,
-// NAT64 64:ff9b::/96, 6to4, Teredo) are unwrapped first and the most
+// NAT64 64:ff9b::/96, IPv4-translated ::ffff:0:0:0/96, 6to4, Teredo) are unwrapped first and the most
 // restrictive class of the address and everything it wraps wins.
 func Classify(addr netip.Addr) AddrClass {
 	if !addr.IsValid() {

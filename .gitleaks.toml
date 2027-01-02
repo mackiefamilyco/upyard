@@ -32,3 +32,10 @@ condition = "AND"
 paths = ['''^cmd/upyard/main_test\.go$''']
 regexTarget = "secret"
 regexes = ['''^cHVibGljLWtleQ==$''']
+
+[[allowlists]]
+description = "Historical synthetic Kuma API key fixture (commit b514ace)"
+condition = "AND"
+paths = ['''^cmd/upyard/setup_web_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^s3cret-kuma-key$''']
