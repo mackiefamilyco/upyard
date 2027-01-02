@@ -40,9 +40,9 @@ The manual equivalent of the wizard (full control over every file) is:
 (
 set +x
 set -eu -o pipefail
-git clone --branch v0.1.0 https://github.com/mackiefamilyco/upyard.git
+git clone --branch v0.1.1 https://github.com/mackiefamilyco/upyard.git
 cd upyard
-go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=0.1.0" -o dist/upyard ./cmd/upyard
+go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=0.1.1" -o dist/upyard ./cmd/upyard
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin upyard
 sudo mkdir -m 0700 /etc/upyard /var/lib/upyard
 sudo chown upyard:upyard /etc/upyard /var/lib/upyard
@@ -262,7 +262,7 @@ The wizard leaves passkeys off. To turn them on, follow [Passkeys](passkeys.md#c
 
 **If you used the wizard, follow [Start Upyard after the wizard](#start-upyard-after-the-wizard) above and skip the manual setup script and the Compose file below.** Use this section only to create the configuration manually.
 
-This concise subset of `deploy/compose.example.yml` mounts directories for first-time setup. Save it as `compose.yml` in a new deployment directory and run the commands there. **Replace `<DIGEST>`** with the 64 hexadecimal characters of the signed index digest from the v0.1.0 release notes or [build from source](#build-from-source).
+This concise subset of `deploy/compose.example.yml` mounts directories for first-time setup. Save it as `compose.yml` in a new deployment directory and run the commands there. **Replace `<DIGEST>`** with the 64 hexadecimal characters of the signed index digest from the v0.1.1 release notes or [build from source](#build-from-source).
 
 ```yaml
 services:
@@ -495,11 +495,11 @@ healthcheck:
 
 ## Build from source
 
-Clone with `git clone --branch v0.1.0 https://github.com/mackiefamilyco/upyard.git` and run `cd upyard`. Save the directory-based `compose.yml` above in the repository root. Replace the Upyard `image:` line with the following block and use `docker compose build upyard` in place of `docker compose pull upyard` during setup.
+Clone with `git clone --branch v0.1.1 https://github.com/mackiefamilyco/upyard.git` and run `cd upyard`. Save the directory-based `compose.yml` above in the repository root. Replace the Upyard `image:` line with the following block and use `docker compose build upyard` in place of `docker compose pull upyard` during setup.
 
 ```yaml
     build:
       context: .
       args:
-        VERSION: "0.1.0"
+        VERSION: "0.1.1"
 ```

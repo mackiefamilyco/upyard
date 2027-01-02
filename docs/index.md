@@ -4,7 +4,7 @@
 
 Upyard is read-only toward your Uptime Kuma instances. By default, it contacts only those instances. It also contacts api.github.com if you enable update_check, and sends messages to the Discord or ntfy destinations you configure if you enable alerts. Both are off by default.
 
-This documentation describes Upyard v0.1.0, an early release. Upyard is community-supported via [GitHub issues](https://github.com/mackiefamilyco/upyard/issues), with no SLA or guaranteed response time. It is provided under the [MIT License](https://github.com/mackiefamilyco/upyard/blob/main/LICENSE), "as is", without warranty of any kind. This manual covers setup, day-to-day operation, deeper guides, and reference material:
+This documentation describes Upyard v0.1.1, an early release. Upyard is community-supported via [GitHub issues](https://github.com/mackiefamilyco/upyard/issues), with no SLA or guaranteed response time. It is provided under the [MIT License](https://github.com/mackiefamilyco/upyard/blob/main/LICENSE), "as is", without warranty of any kind. This manual covers setup, day-to-day operation, deeper guides, and reference material:
 
 <div class="grid cards" markdown>
 

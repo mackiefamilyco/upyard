@@ -165,7 +165,7 @@ func NewClient(d Destination, opts ClientOptions) (*Client, error) {
 		if len(addrs) > maxDialAddrs {
 			addrs = addrs[:maxDialAddrs]
 		}
-		var last error = ErrAddressBlocked
+		last := ErrAddressBlocked
 		for _, a := range addrs {
 			// Control re-checks the address the kernel is really asked to connect to.
 			conn, derr := dialer.DialContext(ctx, "tcp", net.JoinHostPort(a.WithZone("").String(), port))

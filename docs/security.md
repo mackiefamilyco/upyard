@@ -1,6 +1,6 @@
 # Upyard Security Model & Hardening
 
-This document summarizes the security design and operational assumptions of **Upyard by SteadyHarden** (v0.1.0). To report a vulnerability privately, use [GitHub private vulnerability reporting](https://github.com/mackiefamilyco/upyard/security/advisories/new) or the [SteadyHarden contact form](https://steadyharden.com/contact/). Please do not post security issues in public GitHub issues. See [SECURITY.md](https://github.com/mackiefamilyco/upyard/blob/main/SECURITY.md) for details.
+This document summarizes the security design and operational assumptions of **Upyard by SteadyHarden** (v0.1.1). To report a vulnerability privately, use [GitHub private vulnerability reporting](https://github.com/mackiefamilyco/upyard/security/advisories/new) or the [SteadyHarden contact form](https://steadyharden.com/contact/). Please do not post security issues in public GitHub issues. See [SECURITY.md](https://github.com/mackiefamilyco/upyard/blob/main/SECURITY.md) for details.
 
 ## Security Design
 

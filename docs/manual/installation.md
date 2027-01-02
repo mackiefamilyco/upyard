@@ -132,9 +132,9 @@ For a single-instance trial you can skip the config file entirely: `docker run .
 Build the static binary from source with Go 1.27.5+:
 
 ```bash
-git clone --branch v0.1.0 https://github.com/mackiefamilyco/upyard.git
+git clone --branch v0.1.1 https://github.com/mackiefamilyco/upyard.git
 cd upyard
-go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=0.1.0" -o dist/upyard ./cmd/upyard
+go build -trimpath -ldflags "-s -w -X github.com/mackiefamilyco/upyard/internal/version.Version=0.1.1" -o dist/upyard ./cmd/upyard
 sudo install -m 0755 dist/upyard /usr/local/bin/upyard
 ```
 

@@ -25,14 +25,14 @@ func TestSetupInterruptedAtPromptRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdinR.Close()
-	defer stdinW.Close()
+	defer func() { _ = stdinR.Close() }()
+	defer func() { _ = stdinW.Close() }()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer outR.Close()
-	defer outW.Close()
+	defer func() { _ = outR.Close() }()
+	defer func() { _ = outW.Close() }()
 
 	sig := make(chan os.Signal, 1)
 	done := make(chan error, 1)
@@ -71,8 +71,13 @@ func TestSetupInterruptedAtPromptRollsBack(t *testing.T) {
 	}
 	sig <- syscall.SIGTERM
 
-	if err := <-done; !errors.Is(err, errInterrupted) {
-		t.Fatalf("err = %v, want errInterrupted", err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errInterrupted) {
+			t.Fatalf("err = %v, want errInterrupted", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("setup did not return after SIGTERM")
 	}
 	if _, err := os.Lstat(filepath.Join(root, "new")); !os.IsNotExist(err) {
 		t.Fatalf("created directories left behind after interruption: %v", err)

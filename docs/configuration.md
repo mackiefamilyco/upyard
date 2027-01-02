@@ -6,7 +6,7 @@ The dashboard adds `signals=all` to its existing `/api/status` request to receiv
 
 Upyard reads a single JSON configuration file specified by `-config /path/to/config.json` or the `UPYARD_CONFIG` environment variable. Unknown JSON fields are rejected at startup.
 
-`upyard serve` also accepts two setup-only settings that are not config-file fields: `-data-dir` / `UPYARD_DATA_DIR` (writable directory where browser first-run setup puts `auth.json`, e.g. `/var/lib/upyard` in the container) and `-setup-existing-config` / `UPYARD_SETUP_EXISTING_CONFIG=true` (opt-in that lets setup create the missing auth store for an existing password-mode config). See [browser first-run setup](install.md#browser-first-run-setup-v020).
+`upyard serve` also accepts two setup-only settings that are not config-file fields: `-data-dir` / `UPYARD_DATA_DIR` (writable directory where browser first-run setup puts `auth.json`, e.g. `/var/lib/upyard` in the container) and `-setup-existing-config` / `UPYARD_SETUP_EXISTING_CONFIG=true` (opt-in that lets setup create the missing auth store for an existing password-mode config). See [browser first-run setup](install.md#browser-first-run-setup-v011).
 
 Use a regular config file owned by the running user (UID 65532 in Docker), mode `0600` or `0400`. Upyard rejects symlinks and any group or other permissions. The same checks apply to secret files.
 
@@ -126,7 +126,7 @@ Alerts are off unless `alerts.enabled` is `true`. Configs without an `alerts` ob
 | `topic_file` | string | ntfy | Private file holding the topic (`^[-_A-Za-z0-9]{1,64}$`). **The topic is a secret**: anyone who knows the topic of an unprotected ntfy server can read its messages. |
 | `token_file` | string | ntfy | Optional private file with an access token, sent only to the configured `server`. |
 | `include_monitor_names` | bool | all | Default `true`. Set `false` to send "A monitor on <instance> is down" instead. Names may contain hostnames; Discord and any ntfy server you don't run yourself are third parties that receive them. |
-| `allow_private_network` | bool | ntfy | Default `false`. Allows RFC 1918, `fc00::/7` and `100.64.0.0/10` addresses. Ignored for Discord, which must always resolve to public addresses. |
+| `allow_private_network` | bool | ntfy | Default `false`. Allows RFC 1918, `100.64.0.0/10`, `198.18.0.0/15` and `fc00::/7` addresses. Ignored for Discord, which must always resolve to public addresses. |
 | `allow_http` | bool | ntfy | Default `false`. Permits `http://` **only** when the dialed address is private, so it requires `allow_private_network`. Messages and any token then travel unencrypted; Upyard logs a startup warning. |
 | `ca_file` | string | all | Optional PEM CA bundle (same rules as the instance `ca_file`) for a private CA. There is no option to skip TLS verification. |
 

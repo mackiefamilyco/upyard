@@ -135,7 +135,7 @@ func publish(root *os.Root, name string, data []byte) (fileID, *os.File, error) 
 	if err != nil {
 		return fileID{}, nil, err
 	}
-	defer root.Remove(tmp)
+	defer func() { _ = root.Remove(tmp) }()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return fileID{}, nil, err
@@ -219,7 +219,7 @@ type rollback struct {
 
 func (r *rollback) note(format string, args ...any) {
 	if r.out != nil {
-		fmt.Fprintf(r.out, "Rollback: "+format+"\n", args...)
+		_, _ = fmt.Fprintf(r.out, "Rollback: "+format+"\n", args...)
 	}
 }
 
@@ -424,13 +424,11 @@ func setupWithSignals(path, dataDir string, in io.Reader, out io.Writer, sig <-c
 		go func() {
 			select {
 			case <-sig:
+				// Only record the interruption. A read already blocked in the
+				// kernel on a pipe or terminal is not woken by closing the
+				// descriptor, and Go retries EINTR, so prompt reads run in a
+				// helper goroutine that abandons them once this fires.
 				close(interrupted)
-				// Unblock a pending read on a terminal or pipe so the wizard
-				// notices the interruption instead of sitting at a prompt; the
-				// run is aborted and rolled back either way.
-				if f, ok := in.(*os.File); ok {
-					_ = f.Close()
-				}
 			case <-done:
 			}
 		}()
@@ -456,6 +454,36 @@ func setupWithSignals(path, dataDir string, in io.Reader, out io.Writer, sig <-c
 	}
 
 	var inputErr error
+	// ttyState saves the terminal settings so an interruption during a hidden
+	// prompt can put them back: the abandoned read never returns, so it
+	// cannot restore them itself and the shell would be left without echo.
+	var ttyState *term.State
+	if tty {
+		ttyState, _ = term.GetState(int(terminal.Fd()))
+	}
+	// readAnswer runs one blocking input read in a goroutine so an interrupt
+	// can abandon it: a pipe or terminal read already blocked in the kernel
+	// is not woken by closing the descriptor, and Go retries EINTR, so there
+	// is no way to cancel it from outside. The abandoned goroutine stays
+	// parked on the read until the process exits; nothing reads the input
+	// again after an interruption, so two reads never overlap.
+	readAnswer := func(read func() (string, error)) (string, error) {
+		type answer struct {
+			line string
+			err  error
+		}
+		ch := make(chan answer, 1)
+		go func() {
+			line, err := read()
+			ch <- answer{line: line, err: err}
+		}()
+		select {
+		case a := <-ch:
+			return a.line, a.err
+		case <-interrupted:
+			return "", errInterrupted
+		}
+	}
 	ask := func(prompt string, hidden bool) string {
 		if inputErr != nil {
 			return ""
@@ -466,22 +494,32 @@ func setupWithSignals(path, dataDir string, in io.Reader, out io.Writer, sig <-c
 		}
 		_, _ = fmt.Fprint(out, prompt, " ")
 		if hidden && tty {
-			var b []byte
-			b, err := term.ReadPassword(int(terminal.Fd()))
+			line, err := readAnswer(func() (string, error) {
+				b, rerr := term.ReadPassword(int(terminal.Fd()))
+				return string(b), rerr
+			})
 			_, _ = fmt.Fprintln(out)
 			if err != nil {
-				if wasInterrupted() {
+				if errors.Is(err, errInterrupted) || wasInterrupted() {
+					// The abandoned read never returns, so it cannot restore
+					// the terminal itself; put the saved settings back.
+					if ttyState != nil {
+						_ = term.Restore(int(terminal.Fd()), ttyState)
+					}
 					inputErr = errInterrupted
 				} else {
 					inputErr = err
 				}
 				return ""
 			}
-			return strings.TrimRight(string(b), "\r\n")
+			return strings.TrimRight(line, "\r\n")
 		}
-		line, err := reader.ReadString('\n')
+		line, err := readAnswer(func() (string, error) {
+			l, rerr := reader.ReadString('\n')
+			return l, rerr
+		})
 		if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
-			if wasInterrupted() {
+			if errors.Is(err, errInterrupted) || wasInterrupted() {
 				inputErr = errInterrupted
 			} else {
 				inputErr = err

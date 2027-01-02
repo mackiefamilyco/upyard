@@ -63,7 +63,7 @@ Install Cosign and substitute the 64 hex digits from the release notes. Match th
 
 ```bash
 ref='ghcr.io/mackiefamilyco/upyard@sha256:<DIGEST>'
-identity='https://github.com/mackiefamilyco/upyard/.github/workflows/release.yml@refs/tags/v0.1.0'
+identity='https://github.com/mackiefamilyco/upyard/.github/workflows/release.yml@refs/tags/v0.1.1'
 issuer='https://token.actions.githubusercontent.com'
 cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"
 cosign verify-attestation --type spdxjson --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$ref"

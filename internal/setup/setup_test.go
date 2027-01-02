@@ -140,34 +140,52 @@ func TestDetect(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := filepath.Join(root, "data")
-	os.MkdirAll(data, 0o700)
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// leftovers refuse
 	for _, p := range []string{filepath.Join(filepath.Dir(cfg), "auth.json"), filepath.Join(filepath.Dir(cfg), "store.key"), filepath.Join(data, "auth.json")} {
-		os.WriteFile(p, []byte("x"), 0o600)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if st, err := Detect(cfg, data); st != Refused || err == nil {
 			t.Fatalf("%s: %v %v", p, st, err)
 		}
-		os.Remove(p)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// any existing config (even garbage, even a dangling symlink) is initialized
-	os.WriteFile(cfg, []byte("{not json"), 0o600)
+	if err := os.WriteFile(cfg, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if st, err := Detect(cfg, data); st != Initialized || err != nil {
 		t.Fatalf("corrupt config: %v %v", st, err)
 	}
-	os.Remove(cfg)
-	os.Symlink(filepath.Join(root, "nowhere"), cfg)
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "nowhere"), cfg); err != nil {
+		t.Fatal(err)
+	}
 	if st, _ := Detect(cfg, data); st != Initialized {
 		t.Fatalf("dangling symlink: %v", st)
 	}
 	// config present, store absent: still initialized, never setup
-	os.Remove(cfg)
-	os.WriteFile(cfg, []byte(`{"auth":{"mode":"password"}}`), 0o600)
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(`{"auth":{"mode":"password"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if st, _ := Detect(cfg, data); st != Initialized {
 		t.Fatal("legacy config reopened setup")
 	}
 	// uninspectable path refuses
 	blocker := filepath.Join(root, "file")
-	os.WriteFile(blocker, nil, 0o600)
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if st, err := Detect(filepath.Join(blocker, "config.json"), ""); st != Refused || err == nil {
 		t.Fatalf("got %v %v", st, err)
 	}

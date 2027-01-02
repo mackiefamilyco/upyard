@@ -52,7 +52,8 @@ var (
 	// is "N/A" because it depends on an embedded address (IPv4-mapped,
 	// NAT64 64:ff9b::/96, 6to4, Teredo) are handled by unwrapping instead;
 	// 2001::/23 is not listed wholesale because globally reachable services
-	// (AMT, AS112, ORCHIDv2) and Teredo live inside it.
+	// (AMT, AS112) and Teredo live inside it — ORCHIDv2 (2001:20::/28) is
+	// not globally reachable, so it is listed explicitly.
 	blockedPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
 		netip.MustParsePrefix("240.0.0.0/4"),    // reserved, includes broadcast
@@ -66,6 +67,7 @@ var (
 		netip.MustParsePrefix("100::/64"),       // discard-only
 		netip.MustParsePrefix("100:0:0:1::/64"), // dummy prefix (RFC 9780)
 		netip.MustParsePrefix("2001:2::/48"),    // benchmarking (RFC 5180)
+		netip.MustParsePrefix("2001:20::/28"),   // ORCHIDv2 (RFC 7343)
 		netip.MustParsePrefix("2001:db8::/32"),  // documentation
 		netip.MustParsePrefix("3fff::/20"),      // documentation (RFC 9637)
 		netip.MustParsePrefix("5f00::/16"),      // SRv6 SIDs (RFC 9602)

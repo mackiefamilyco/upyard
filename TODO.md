@@ -34,6 +34,8 @@
 - [x] Further harden `upyard init` directory checks (ancestor symlink rule, config and data directories).
 - [x] Further harden `upyard init` rollback (by device/inode identity, relative to parent handles).
 - [x] Review and further harden CSRF protection (Origin scheme checked against public_url, native TLS or trusted-proxy `X-Forwarded-Proto`).
+- [x] Alert dial policy follows both IANA special-purpose registries: documentation and reserved ranges that are not globally reachable can never be a destination (with `198.18.0.0/15` reachable only via `allow_private_network`), and ORCHIDv2 `2001:20::/28` is blocked explicitly while globally reachable services inside `2001::/23` (AMT, AS112) and Teredo (unwrapped) stay reachable. Corrected the Classify boundary tests (`febf::1` is link-local, `fed0::1` is site-local — both blocked; public boundaries sit just outside) and added ORCHIDv2 boundary tests. `docs/alerts.md` and `docs/configuration.md` list the ranges; `CHANGELOG.md` (v0.1.1) documents the policy.
+- [x] `upyard init` interruption: SIGINT/SIGTERM abort the run and roll back only what this run created. A prompt read blocked in the kernel (pipe or terminal) cannot be woken by closing the descriptor and Go retries EINTR, so each prompt read runs in a helper goroutine the interrupt abandons; the regression test waits on `done` with a bounded timeout, and a hidden prompt on a terminal restores the saved terminal settings before exiting.
 
 ## ARM64 release artifacts (v0.1.1)
 

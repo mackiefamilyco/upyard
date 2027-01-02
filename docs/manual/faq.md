@@ -49,4 +49,4 @@ No. The CA bundle is not a secret, so it stays readable with its normal permissi
 No, by design. Recovery requires local shell or container access via `upyard admin`; see [Password reset](password-reset.md).
 
 **Which release am I reading about?**
-These docs describe v0.1.0. The footer version in your dashboard shows what you are running, and the About page links to release information.
+These docs describe v0.1.1. The footer version in your dashboard shows what you are running, and the About page links to release information.

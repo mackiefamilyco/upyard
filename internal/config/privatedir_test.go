@@ -139,7 +139,7 @@ func TestEnsurePrivateDirAncestorSymlinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer os.RemoveAll(dir)
+		defer func() { _ = os.RemoveAll(dir) }()
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestEnsurePrivateDirCreatedRecordsOnlyOwnDirs(t *testing.T) {
 	defer func() { testBeforeMkdir = nil }()
 	created, err := EnsurePrivateDirCreated(target)
 	for _, c := range created {
-		defer c.Parent.Close()
+		defer func() { _ = c.Parent.Close() }()
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestEnsurePrivateDirCreatedReturnsPartialOnFailure(t *testing.T) {
 	root := secureTestDir(t)
 	created, err := EnsurePrivateDirCreated(filepath.Join(root, "a", strings.Repeat("x", 300)))
 	for _, c := range created {
-		defer c.Parent.Close()
+		defer func() { _ = c.Parent.Close() }()
 	}
 	if err == nil {
 		t.Fatal("expected failure")
@@ -226,7 +226,7 @@ func TestEnsurePrivateDirCreatedRefusesRacedAncestorSymlink(t *testing.T) {
 
 	created, err := EnsurePrivateDirCreated(filepath.Join(anc, "x", "data"))
 	for _, c := range created {
-		defer c.Parent.Close()
+		defer func() { _ = c.Parent.Close() }()
 	}
 	if err == nil {
 		t.Fatal("expected refusal when an ancestor is swapped for a symlink")
@@ -261,7 +261,7 @@ func TestEnsurePrivateDirCreatedKeepsCreationInPinnedAncestor(t *testing.T) {
 
 	created, err := EnsurePrivateDirCreated(filepath.Join(anc, "x", "data"))
 	for _, c := range created {
-		defer c.Parent.Close()
+		defer func() { _ = c.Parent.Close() }()
 	}
 	if err == nil {
 		t.Fatal("expected the path-based final check to fail after the rename")

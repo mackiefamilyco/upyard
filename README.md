@@ -13,9 +13,9 @@ Upyard is a free, open-source (MIT) dashboard you host yourself, in one Docker c
 
 **[Jump to Quick Start](#quick-start)** · [Documentation](#documentation) · [Security](SECURITY.md)
 
-## What's in v0.1.0
+## Features
 
-v0.1.0 is an early release.
+Upyard is an early release.
 
 - **All your instances on one page**, with monitors and total counts across every instance.
 - **Honest status:** if an instance can't be reached or its data is stale, its monitors show as Unknown, never Up.
@@ -98,7 +98,7 @@ Follow the [binary installation guide](docs/install.md#option-1-build-and-run-th
 sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 ```
 
-For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends. A forced kill, a power loss, closing the terminal, or a termination signal (SIGTERM) while setup is running can prevent cleanup; if any of these happens, check the temporary directory (usually `/tmp`) and delete the leftover temporary file.Use this block:
+For scripted (non-interactive) setup, send the answers on stdin in prompt order (listen address, HTTPS?, update checks?, then per instance: name, URL, HTTP consent if applicable, key mode, key, link_url, ca_file, pin, skip_verify, add another?, and finally username, password, confirmation). Secrets are plain lines on stdin — never argv — and are never echoed. Edit the non-secret answers and run this in Bash; enter the secrets only at the hidden prompts so they do not enter shell history. The temporary answer file has mode `0600` and is deleted when the block ends. SIGINT or SIGTERM while setup is running stops the wizard and rolls back the files and directories it created; a forced kill (SIGKILL), a power loss, or closing the terminal can still prevent cleanup, so if any of those happens, check the temporary directory (usually `/tmp`) and delete the leftover temporary file.Use this block:
 
 ```bash
 (
