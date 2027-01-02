@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -68,6 +69,10 @@ func runInit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := setup(target, data, stdin, stderr); err != nil {
+		if errors.Is(err, errInterrupted) {
+			_, _ = fmt.Fprintln(stderr, "Setup interrupted: rolled back the files and directories it created.")
+			return 1
+		}
 		_, _ = fmt.Fprintln(stderr, "Setup stopped:", err)
 		return 1
 	}
@@ -293,6 +298,10 @@ func (r *rollback) close() {
 type installer struct {
 	path, dataDir, dir, storePath string
 	rb                            *rollback
+	// interrupted reports whether the run was interrupted by a signal, so
+	// long stretches between prompts (hashing, publishing) stop before more
+	// is created. Nil means interruption is not wired (tests).
+	interrupted func() bool
 }
 
 // prepareInstall checks and creates the target directories and refuses any
@@ -382,8 +391,22 @@ var setupHook func(stage string) error
 // refused with fix instructions, never modified). It refuses to overwrite
 // any existing file, validates the result with the same loader used at
 // startup, and rolls back every file and directory it created when anything
-// fails.
+// fails. SIGINT or SIGTERM interrupts the wizard and rolls back the same
+// way, instead of leaving the created files and directories behind.
 func setup(path, dataDir string, in io.Reader, out io.Writer) error {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	return setupWithSignals(path, dataDir, in, out, sig)
+}
+
+// errInterrupted aborts the wizard; the deferred rollback removes whatever
+// the interrupted run created.
+var errInterrupted = errors.New("interrupted")
+
+// setupWithSignals is setup with an injectable signal channel, so tests can
+// simulate SIGINT/SIGTERM without signalling the test process.
+func setupWithSignals(path, dataDir string, in io.Reader, out io.Writer, sig <-chan os.Signal) error {
 	ins, err := prepareInstall(path, dataDir, out)
 	if err != nil {
 		return err
@@ -393,6 +416,37 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 	// this run created (and, for directories, empty).
 	defer ins.rb.run()
 	storePath := ins.storePath
+
+	interrupted := make(chan struct{})
+	if sig != nil {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-sig:
+				close(interrupted)
+				// Unblock a pending read on a terminal or pipe so the wizard
+				// notices the interruption instead of sitting at a prompt; the
+				// run is aborted and rolled back either way.
+				if f, ok := in.(*os.File); ok {
+					_ = f.Close()
+				}
+			case <-done:
+			}
+		}()
+	}
+	wasInterrupted := func() bool {
+		select {
+		case <-interrupted:
+			return true
+		default:
+			return false
+		}
+	}
+	if wasInterrupted() {
+		return errInterrupted
+	}
+	ins.interrupted = wasInterrupted
 
 	reader := bufio.NewReader(in)
 	terminal, isFile := in.(*os.File)
@@ -406,16 +460,32 @@ func setup(path, dataDir string, in io.Reader, out io.Writer) error {
 		if inputErr != nil {
 			return ""
 		}
+		if wasInterrupted() {
+			inputErr = errInterrupted
+			return ""
+		}
 		_, _ = fmt.Fprint(out, prompt, " ")
 		if hidden && tty {
 			var b []byte
-			b, inputErr = term.ReadPassword(int(terminal.Fd()))
+			b, err := term.ReadPassword(int(terminal.Fd()))
 			_, _ = fmt.Fprintln(out)
+			if err != nil {
+				if wasInterrupted() {
+					inputErr = errInterrupted
+				} else {
+					inputErr = err
+				}
+				return ""
+			}
 			return strings.TrimRight(string(b), "\r\n")
 		}
 		line, err := reader.ReadString('\n')
 		if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
-			inputErr = err
+			if wasInterrupted() {
+				inputErr = errInterrupted
+			} else {
+				inputErr = err
+			}
 			return ""
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
@@ -575,6 +645,9 @@ type installSpec struct {
 // it rolls back everything prepareInstall and commit created.
 func (ins *installer) commit(spec installSpec) error {
 	defer ins.rb.run()
+	if ins.interrupted != nil && ins.interrupted() {
+		return errInterrupted
+	}
 	dir, path, dataDir, storePath, rb := ins.dir, ins.path, ins.dataDir, ins.storePath, ins.rb
 	listenAddr, cookieSecure, updateCheck, instances := spec.ListenAddr, spec.CookieSecure, spec.UpdateCheck, spec.Instances
 	user, password := spec.User, spec.Password
@@ -663,6 +736,9 @@ func (ins *installer) commit(spec installSpec) error {
 		}
 	}
 	publishFile := func(p string, body []byte) error {
+		if ins.interrupted != nil && ins.interrupted() {
+			return errInterrupted
+		}
 		r, err := rootFor(filepath.Dir(p))
 		if err != nil {
 			return err
@@ -686,6 +762,9 @@ func (ins *installer) commit(spec installSpec) error {
 	}
 	if _, err := config.LoadBytes(data, dir, nil); err != nil {
 		return fmt.Errorf("generated configuration is invalid: %w", err)
+	}
+	if ins.interrupted != nil && ins.interrupted() {
+		return errInterrupted
 	}
 	if err := publishFile(path, append(data, '\n')); err != nil {
 		return err
