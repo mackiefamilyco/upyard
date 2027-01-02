@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.1 (planned)
+## v0.1.1
 
 ### Release artifact architecture
 
@@ -42,7 +42,7 @@
 - `upyard init` rollback acts on identity, not paths: a directory is recorded only if this run's `Mkdir` created it, and each directory and published file is remembered by device and inode (files are fstat-ed before being linked into place) together with an open handle on its parent directory. Every published file and every created directory is also pinned by an open descriptor (the published file itself, and the created directory itself) until rollback finishes or the run succeeds, so the kernel cannot free and reuse its inode and a replacement at the same name always has a different identity (device and inode alone proved unsafe on ext4, where a freed inode number is reused immediately); an object that cannot be pinned is left in place. Rollback removes an object only if the same device/inode and type is still there, relative to that handle, so a replaced file, a directory created concurrently or recreated, or a parent swapped for a symlink is left alone (with a short non-secret note) and can no longer redirect deletions. Directories are still removed only when empty, and nothing is removed on success.
 - CSRF Origin handling now knows the external scheme from trusted information only: `public_url`, else native TLS, else an exact `http`/`https` `X-Forwarded-Proto` from a configured trusted proxy peer (matched on the connection's address only). An Origin with the opposite scheme is rejected when the scheme is known; when it is unknown (TLS-terminating proxy without `public_url` or trusted proxies) either scheme is still accepted for the same host, so existing reverse-proxy setups keep working. A missing Origin is still accepted with a valid CSRF token and a `same-origin`/`none` (or absent) `Sec-Fetch-Site`; `null` stays rejected. See `docs/authentication.md`.
 
-## v0.1.0 (planned for January 2, 2027)
+## v0.1.0
 
 ### Docker wizard documentation
 

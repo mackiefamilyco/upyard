@@ -20,7 +20,7 @@ sudo -u upyard /usr/local/bin/upyard init -config /etc/upyard/config.json
 The image's entrypoint is `upyard`, so `init` is passed as the container command. The wizard only writes into real directories owned by `65532:65532` with mode `0700`; the first `docker run` below prepares `./config` and `./data` that way (it refuses a symlinked directory and never changes anything recursively). Run both commands from an empty deployment directory:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
@@ -32,7 +32,7 @@ Replace `<DIGEST>` with the digest from the release notes. Keep `-it`: the hidde
 If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
   --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
@@ -54,7 +54,7 @@ set -C
 cat > compose.yml <<'YAML'
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -92,7 +92,7 @@ docker compose up -d
 **Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](password-reset.md#reset-a-forgotten-password).
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run -d --name upyard --restart unless-stopped \
   --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
@@ -190,14 +190,14 @@ The empty answer before the API key selects the default `file` key mode; the thr
 Use `-i` without `-t`: stdin must stay open for the piped answers, and with no terminal attached the wizard reads one line per answer. Prepare `./config` and `./data` exactly as above, then:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 ```
 
 Then enter the secrets at the hidden prompts:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 (
   set +x
   set -euo pipefail

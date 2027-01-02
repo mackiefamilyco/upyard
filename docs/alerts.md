@@ -1,6 +1,6 @@
 # Webhook alerts
 
-*New in v0.2.0.* Upyard can send a short message to Discord or ntfy when a monitor goes down or comes back up, or when a whole Uptime Kuma instance becomes unreachable. Alerts are **off by default**. A config without an `alerts` object behaves exactly as before, and nothing about stored data changes.
+*New in v0.1.1.* Upyard can send a short message to Discord or ntfy when a monitor goes down or comes back up, or when a whole Uptime Kuma instance becomes unreachable. Alerts are **off by default**. A config without an `alerts` object behaves exactly as before, and nothing about stored data changes.
 
 !!! warning "Read this first"
     - **Upyard can't alert if Upyard or its host is down.** A stopped container, a crashed host or a lost network connection means no message at all.

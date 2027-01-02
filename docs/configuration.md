@@ -34,7 +34,7 @@ See [config.example.json](https://github.com/mackiefamilyco/upyard/blob/main/con
 | `auth` | object | `{"mode":"none"}` | see below | Dashboard authentication settings. |
 | `audit` | object | see below | — | Append-only security audit log settings. |
 | `mcp` | object | disabled | — | Optional read-only MCP over HTTP settings. |
-| `alerts` | object | disabled | — | Optional webhook alerts (v0.2.0). See [`alerts` Object](#alerts-object-optional-webhook-alerts). |
+| `alerts` | object | disabled | — | Optional webhook alerts (v0.1.1). See [`alerts` Object](#alerts-object-optional-webhook-alerts). |
 | `instances` | array | **required** | — | One or more Uptime Kuma instances to poll. |
 
 Relative file paths inside the JSON config are resolved relative to the directory containing the config file.
@@ -101,7 +101,7 @@ MCP over HTTP is **disabled** unless `mcp.http_enabled` is `true`. Standalone st
 
 ## `alerts` Object (Optional Webhook Alerts)
 
-*New in v0.2.0.* See the [alerts guide](alerts.md) for setup. With `enabled: true` the poller feeds an in-memory up/down decision engine (first load, restarts, new, renamed and removed monitors never alert; monitors are tracked by their Uptime Kuma `monitor_id`, or type plus name when there is none; an instance is unreachable after 2 failed polls in a row) and its events are delivered to the destinations by background workers that never block polling. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change, test or trigger one.
+*New in v0.1.1.* See the [alerts guide](alerts.md) for setup. With `enabled: true` the poller feeds an in-memory up/down decision engine (first load, restarts, new, renamed and removed monitors never alert; monitors are tracked by their Uptime Kuma `monitor_id`, or type plus name when there is none; an instance is unreachable after 2 failed polls in a row) and its events are delivered to the destinations by background workers that never block polling. Destinations can only be set here, in the server config; there is no UI, API or MCP way to add, change, test or trigger one.
 
 **Delivery behaviour.** Each destination has its own bounded queue (`queue_size`) and worker. Failed sends are retried up to 3 times (2s, 4s, 8s) for network errors, timeouts, `429` and `5xx` only; `Retry-After` (seconds or an HTTP date) is honoured up to 5 minutes; past, current, negative or invalid values fall back to the normal wait. `401`, `403` and `404` stop that destination until restart. Messages older than 30 minutes are dropped. At most `max_per_period` messages go to a destination per `period`; further alerts are dropped and counted, and a later message says "and N more alerts were not sent". Down alerts go ahead of recoveries, and the events of one poll are grouped into one message. Alerts are in memory only: queued alerts are lost on restart. Messages contain only the instance name, monitor name (unless `include_monitor_names` is `false`), state and a UTC time; names are stripped of control, bidi and zero-width characters, shortened, and neutralized so they cannot create links, mentions or markdown. Whoever can open the dashboard and About page sees "alerts failing since <time>", "stopped until restart" and the dropped count per destination label (signed-in users with `password` or `trusted_proxy`; every visitor with `auth.mode` `none`); the address, topic, token and remote responses are never shown.
 

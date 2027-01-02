@@ -152,7 +152,7 @@ Periodically confirm a backup actually restores: extract it into a new private s
 Backups of Docker deployments that store their configuration in `./config` put the configuration at `<restored>/config/config.json`. The restored `config` and `data` directories are private (mode `0700`) and owned by UID `65532`. Keep that ownership and those permissions, and run the check in a container as the same user. Replace `/path/to/restored` with the absolute path of the scratch directory:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 RESTORED=/path/to/restored
 sudo ls -la "$RESTORED" "$RESTORED/config" "$RESTORED/data"
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \

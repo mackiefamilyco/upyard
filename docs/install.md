@@ -78,7 +78,7 @@ Use a current browser for `http://localhost` and HTTPS elsewhere. If the browser
 
 Sign in at <http://localhost:8080> as `admin`. The installed binary is `/usr/local/bin/upyard`. Back up all four files under `/etc/upyard` (`config.json`, `password.hash`, `store.key`, `kuma.key`) together with `/var/lib/upyard` (`audit.log`, rotated logs, `auth.json` once written, and its backups).
 
-### Browser first-run setup (v0.2.0)
+### Browser first-run setup (v0.1.1)
 
 Start `upyard serve` with nothing configured and finish setup in the browser instead of running `upyard init`. `upyard init` still works exactly as before and writes identical files.
 
@@ -120,14 +120,14 @@ Bind Upyard to `0.0.0.0:8080` inside the container so Docker can forward request
 
 #### Local Docker quick start
 
-The signed Linux amd64 and arm64 image is planned for Saturday, January 2, 2027, alongside the public v0.1.0 release. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
+The signed Linux amd64 and arm64 image ships with v0.1.1. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
 
 > **v0.1.0 arm64 artifacts are broken:** the published v0.1.0 linux/arm64 image and the `upyard-linux-arm64` release asset both contained an amd64 binary. Use v0.1.1 or later on arm64 hosts; the v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
 
 Create a metrics API key in Uptime Kuma under **Settings → API Keys**. In Bash, replace the digest and enter an HTTPS origin without a trailing slash. The first command runs interactively. Enter and confirm the dashboard password, wait for startup, then press Ctrl-C once to stop the foreground server. If Docker reports an interrupt (130), the script checks the initialization marker before restarting detached. The final check tests Uptime Kuma connectivity using the container environment while Upyard holds the volume lock.
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 (
 set +x
 IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
@@ -171,7 +171,7 @@ The setup script includes the full single-instance JSON configuration. Its `crea
 Alternatively, run the interactive `upyard init` wizard inside the container to generate the configuration. It writes `config.json`, `store.key` and `kuma-1.key` (all mode `0600`) into the config directory you mount read-only for `serve`, and — with `-data-dir /var/lib/upyard` — writes the auth store into the writable data mount (`./data`) so the server and the recovery commands can save it. Answer `0.0.0.0:8080` for the listen address. The wizard never overwrites existing files, so re-running it on a configured directory stops before changing anything. It only writes into real directories owned by `65532:65532` with mode `0700` — prepare `config` and `data` with the Alpine helper below (it refuses a symlinked directory and adjusts only the directory itself, never recursively):
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
@@ -183,7 +183,7 @@ Keep `-it` on that command for interactive use: the wizard reads the Uptime Kuma
 If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
   --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
@@ -205,7 +205,7 @@ set -C
 cat > compose.yml <<'YAML'
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -243,7 +243,7 @@ docker compose up -d
 **Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](manual/password-reset.md#reset-a-forgotten-password).
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run -d --name upyard --restart unless-stopped \
   --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
@@ -267,7 +267,7 @@ This concise subset of `deploy/compose.example.yml` mounts directories for first
 ```yaml
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

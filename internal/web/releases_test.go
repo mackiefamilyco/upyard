@@ -36,15 +36,15 @@ func TestNewerStable(t *testing.T) {
 	}{
 		{"patch newer", "v0.1.1", "0.1.0", true},
 		{"numeric components not lexical", "0.1.10", "0.1.9", true},
-		{"minor newer", "v0.2.0", "0.1.99", true},
+		{"minor newer", "v0.3.0", "0.1.99", true},
 		{"major newer without v prefix", "1.0.0", "v0.9.9", true},
 		{"equal is not newer", "v0.1.0", "0.1.0", false},
 		{"older is not newer", "0.1.0", "0.1.10", false},
-		{"pre-release candidate ignored", "v0.2.0-rc1", "0.1.0", false},
-		{"build metadata candidate ignored", "v0.2.0+build5", "0.1.0", false},
+		{"pre-release candidate ignored", "v0.3.0-rc1", "0.1.0", false},
+		{"build metadata candidate ignored", "v0.3.0+build5", "0.1.0", false},
 		{"dev current never banners", "v9.9.9", "0.1.0-dev", false},
 		{"garbage candidate", "latest", "0.1.0", false},
-		{"garbage current", "v0.2.0", "dev", false},
+		{"garbage current", "v0.3.0", "dev", false},
 	}
 	for _, tc := range cases {
 		if got := newerStable(tc.candidate, tc.current); got != tc.want {
@@ -72,7 +72,7 @@ func TestUpdateCheckIntervalCaching(t *testing.T) {
 		mu.Lock()
 		requests++
 		mu.Unlock()
-		return jsonReleaseResponse(`{"tag_name":"v0.2.0"}`), nil
+		return jsonReleaseResponse(`{"tag_name":"v0.3.0"}`), nil
 	})
 
 	var c releaseCache
@@ -85,8 +85,8 @@ func TestUpdateCheckIntervalCaching(t *testing.T) {
 		t.Fatalf("requests within 24h = %d, want 1", requests)
 	}
 	mu.Unlock()
-	if tag := c.tag.Load(); tag == nil || *tag != "v0.2.0" {
-		t.Fatalf("cached tag = %v, want v0.2.0", tag)
+	if tag := c.tag.Load(); tag == nil || *tag != "v0.3.0" {
+		t.Fatalf("cached tag = %v, want v0.3.0", tag)
 	}
 	c.checkLatestRelease(context.Background(), rt, now.Add(25*time.Hour), "0.1.0")
 	mu.Lock()
@@ -105,7 +105,7 @@ func TestUpdateCheckStoresNothingForOlderOrInvalidReleases(t *testing.T) {
 	}{
 		{"older stable", `{"tag_name":"v0.0.9"}`, 200, false},
 		{"equal stable", `{"tag_name":"v0.1.0"}`, 200, false},
-		{"pre-release only", `{"tag_name":"v0.2.0-rc.1"}`, 200, false},
+		{"pre-release only", `{"tag_name":"v0.3.0-rc.1"}`, 200, false},
 		{"malformed json", `{`, 200, false},
 		{"http error", ``, 503, false},
 	}

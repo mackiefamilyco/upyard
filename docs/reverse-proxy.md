@@ -222,7 +222,7 @@ services:
 
   upyard:
     # Replace <DIGEST> with the signed release index digest (64 hex characters).
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -334,7 +334,7 @@ services:
 
   upyard:
     # Replace <DIGEST> with the signed release index digest (64 hex characters).
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop:

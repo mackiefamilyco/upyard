@@ -114,7 +114,7 @@ async function testDisplayOptions() {
 }
 testDisplayOptions();
 
-// v0.2.0: shared mock element factory. Elements record textContent children
+// v0.1.1: shared mock element factory. Elements record textContent children
 // and flag any innerHTML assignment so tests can prove data is rendered as
 // text only.
 function makeEl(tag) {

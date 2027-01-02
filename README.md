@@ -88,7 +88,7 @@ Upyard by SteadyHarden is an independent project by Mackie Family Co. LLC. It is
 
 > **Putting Upyard online?** Do not expose port `8080` directly to the internet — see the beginner-friendly **[Reverse Proxy Guide](docs/reverse-proxy.md)** for copy-paste **Caddy**, **Traefik**, and **nginx + certbot** setups (plus WireGuard/Tailscale and Cloudflare Access alternatives).
 
-> **v0.2.0: browser first-run setup.** Start `upyard serve` with no config and finish setup in the browser: Upyard prints a one-time code to its logs (`docker compose logs upyard`), the page asks for it first, then the admin account and your Uptime Kuma instance. Enter the code within 60 minutes. First use consumes it and gives you a full 15 minutes to finish. Restart for a new code if the form expires. The fifth wrong entry triggers a 15-minute lockout and the twentieth invalidates the code immediately. **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** Existing installs never enter setup mode, and `upyard init` works as before. For Docker use [deploy/compose.setup.yml](deploy/compose.setup.yml) (read-only root, writable `config` and `data` volumes owned by UID 65532). Which startup states enter setup, and the opt-in for a config with no auth store: [docs/install.md](docs/install.md#browser-first-run-setup-v020).
+> **v0.1.1: browser first-run setup.** Start `upyard serve` with no config and finish setup in the browser: Upyard prints a one-time code to its logs (`docker compose logs upyard`), the page asks for it first, then the admin account and your Uptime Kuma instance. Enter the code within 60 minutes. First use consumes it and gives you a full 15 minutes to finish. Restart for a new code if the form expires. The fifth wrong entry triggers a 15-minute lockout and the twentieth invalidates the code immediately. **Anyone who can read the container logs can claim setup, so keep the listener on a trusted network until setup is done.** Existing installs never enter setup mode, and `upyard init` works as before. For Docker use [deploy/compose.setup.yml](deploy/compose.setup.yml) (read-only root, writable `config` and `data` volumes owned by UID 65532). Which startup states enter setup, and the opt-in for a config with no auth store: [docs/install.md](docs/install.md#browser-first-run-setup-v011).
 
 ### Option 1: Plain Binary
 
@@ -136,14 +136,14 @@ The wizard stops without changing anything when a file already exists or an answ
 
 #### Local Docker quick start
 
-The [release workflow](docs/ci.md) scans both platforms and extracts both binaries and both SPDX SBOMs from one OCI archive. Cosign attaches separate amd64 and arm64 SPDX SBOM attestations to the signed index digest. The signed Linux amd64 and arm64 image is planned for Saturday, January 2, 2027, alongside the public v0.1.0 release. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
+The [release workflow](docs/ci.md) scans both platforms and extracts both binaries and both SPDX SBOMs from one OCI archive. Cosign attaches separate amd64 and arm64 SPDX SBOM attestations to the signed index digest. The signed Linux amd64 and arm64 image ships with v0.1.1. **Replace the `<DIGEST>` placeholder** with the 64 hexadecimal characters of the signed multi-platform index digest from the release notes.
 
 > **v0.1.0 arm64 artifacts are broken:** the published v0.1.0 linux/arm64 image and the `upyard-linux-arm64` release asset both contained an amd64 binary (see the v0.1.1 changelog entry). Use v0.1.1 or later on arm64 hosts; the v0.1.0 linux/amd64 image and `upyard-linux-amd64` asset are correct.
 
 Create a metrics API key in Uptime Kuma under **Settings → API Keys**. In Bash, replace the digest and enter an HTTPS origin without a trailing slash. The first command runs interactively. Enter and confirm the dashboard password, wait for startup, then press Ctrl-C once to stop the foreground server. If Docker reports an interrupt (130), the script checks the initialization marker before restarting detached. The final check tests Uptime Kuma connectivity using the container environment while Upyard holds the volume lock.
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 (
 set +x
 IFS= read -rp 'Uptime Kuma HTTPS origin: ' origin
@@ -175,7 +175,7 @@ Open <http://localhost:8080> as `admin`. Docker administrators can inspect envir
 For a configured deployment you can also run the interactive wizard inside the container. It writes `config.json`, `store.key`, and `kuma-1.key` (all mode `0600`) into a config directory you mount, refusing to touch existing files; enter `0.0.0.0:8080` as the listen address when asked. The wizard only writes into real directories owned by `65532:65532` with mode `0700` — prepare `config` and `data` with the same helper as in [Compose setup](docs/install.md#configured-deployment) (it refuses a symlinked directory and adjusts only the directory itself, never recursively, so an existing deployment's files are untouched) and run:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --read-only --network none --security-opt no-new-privileges --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER -v "$PWD:/setup" -w /setup alpine@sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1 sh -ec 'for d in config data; do test ! -L "$d"; done; umask 077 && mkdir -p config data && chown 65532:65532 config data && chmod 0700 config data'
 docker run --rm -it --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$PWD/config:/setup" -v "$PWD/data:/var/lib/upyard" -w /setup \
@@ -189,7 +189,7 @@ The generated config references `store.key` and the API key files relatively, ne
 If the wizard reports that some instances failed their first check, it has still saved the configuration. The `./config` directory is private: it is owned by UID/GID `65532:65532` with mode `0700`, and its files have mode `0600`. From the deployment directory, run `sudoedit config/config.json` to fix the URL, TLS settings or the name of an environment variable used for an API key. To replace an API key stored in a file, edit that file the same way, for example `sudoedit config/kuma-1.key`. `sudoedit` saves changes into the existing file and keeps its ownership and permissions; do not change those permissions or replace the file with a copy. Then run this check from the deployment directory before continuing to the start steps below:
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run --rm --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,source="$PWD/config",target=/etc/upyard,readonly \
   --mount type=bind,source="$PWD/data",target=/var/lib/upyard,readonly \
@@ -211,7 +211,7 @@ set -C
 cat > compose.yml <<'YAML'
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -249,7 +249,7 @@ docker compose up -d
 **Standalone Docker.** If you do not use Compose, run this instead. The container name `upyard` is the one used by the recovery commands in [Password reset](docs/manual/password-reset.md#reset-a-forgotten-password).
 
 ```bash
-IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>"
+IMAGE="ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>"
 docker run -d --name upyard --restart unless-stopped \
   --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:noexec,nosuid,nodev,size=16m \
@@ -287,7 +287,7 @@ Save this as `compose.yml` in a new directory. Replace `<DIGEST>` with the signe
 ```yaml
 services:
   upyard:
-    image: ghcr.io/mackiefamilyco/upyard:0.1.0@sha256:<DIGEST>
+    image: ghcr.io/mackiefamilyco/upyard:0.1.1@sha256:<DIGEST>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -350,7 +350,7 @@ Key settings:
 - `instances`: One or more Uptime Kuma origins (`https://` required unless `allow_http: true`), each with a unique `name` and exactly one of `api_key_file` (`0600`) or `api_key_env`. `HTTP_PROXY` / `HTTPS_PROXY` environment variables are not used for instance polling.
 - Set `"link_url": "https://status.example.com/kuma"` on an instance to give viewers a browser address while keeping its polling origin private. Omitting it exposes `url` as the link base. Instance and monitor names marked ↗ open Uptime Kuma in a new tab. **Filter** limits the Upyard view, **Monitors** toggles the group, and the target link opens the monitored service.
 
-## Webhook alerts (v0.2.0)
+## Webhook alerts (v0.1.1)
 
 An optional top-level `alerts` object lets Upyard post up/down changes to Discord or ntfy. It is off by default and existing configs are unaffected. When enabled, up/down changes from an in-memory decision engine are delivered by background workers with a bounded queue, limited retries, a per-destination cap per period ("and N more" summaries) and neutralized text (instance name, monitor name, state and time, plus counts in batches and rate-limit summaries). Whoever can open the dashboard sees "alerts failing since <time>" and a dropped count per destination label on the dashboard and About page (signed-in users only with `password` or `trusted_proxy`; with `auth.mode` `none` that is every visitor). With alerts off nothing is created and nothing is sent. Destination addresses, topics and tokens live in private files (`0600`) referenced from the server config only. Alert messages name instances and monitors; Discord and any ntfy server you don't run yourself are third parties that receive them; an unprotected ntfy topic is readable by anyone who knows it, so it is a secret; Upyard can't alert if it or its host is down; changes during a restart may be missed; and alerts shouldn't be your only alerting. Plain `http` ntfy sends messages and tokens unencrypted. See the [alerts guide](docs/alerts.md), [docs/configuration.md](docs/configuration.md#alerts-object-optional-webhook-alerts) and [docs/security.md](docs/security.md).
 
@@ -425,7 +425,7 @@ See [SECURITY.md](SECURITY.md) and [docs/security.md](docs/security.md) for full
 - [docs/two-factor.md](docs/two-factor.md) — Optional TOTP 2FA (RFC 6238), QR enrollment, recovery codes & `auth.store_key_file`
 - [docs/recovery.md](docs/recovery.md) — Operator CLI recovery (forgot password, lost passkey, lost 2FA device)
 - [docs/mcp.md](docs/mcp.md) — Read-only MCP (stdio & HTTP)
-- [docs/alerts.md](docs/alerts.md) — Optional Discord and ntfy webhook alerts (v0.2.0)
+- [docs/alerts.md](docs/alerts.md) — Optional Discord and ntfy webhook alerts (v0.1.1)
 - [docs/security.md](docs/security.md) — Security model & hardening
 - [docs/ci.md](docs/ci.md) — CI, security scanning & runner policy
 
