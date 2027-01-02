@@ -54,7 +54,10 @@ jobs:
             info="$(file -b "upyard-ci-$arch")"
             echo "linux/$arch image binary: $info"
             grep -qi -- "${want[$arch]}" <<<"$info"
-            go version -m "upyard-ci-$arch" | grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard'
+            modinfo="$(go version -m "upyard-ci-$arch")"
+            grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard' <<<"$modinfo"
+            grep -q $'build\tGOOS=linux' <<<"$modinfo"
+            grep -q $'build\tGOARCH='"$arch" <<<"$modinfo"
           done
 
       - name: Scan container image with Trivy (HIGH, CRITICAL)

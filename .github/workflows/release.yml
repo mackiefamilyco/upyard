@@ -64,7 +64,10 @@ jobs:
             info="$(file -b "$bin")"
             echo "$bin: $info"
             grep -qi -- "${want[$arch]}" <<<"$info"
-            go version -m "$bin" | grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard'
+            modinfo="$(go version -m "$bin")"
+            grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard' <<<"$modinfo"
+            grep -q $'build\tGOOS=linux' <<<"$modinfo"
+            grep -q $'build\tGOARCH='"$arch" <<<"$modinfo"
           done
 
       - name: Scan amd64 release image with Trivy (HIGH, CRITICAL)
@@ -148,11 +151,13 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
-      - name: Verify release asset architectures before publishing
+      - name: Verify asset and image architectures before publishing
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name upyard-oci
           gh run download "$GITHUB_RUN_ID" --name release-assets
           sha256sum -c SHA256SUMS
           declare -A want=( [amd64]="x86-64" [arm64]="aarch64" )
@@ -161,7 +166,37 @@ jobs:
             info="$(file -b "$bin")"
             echo "$bin: $info"
             grep -qi -- "${want[$arch]}" <<<"$info"
-            go version -m "$bin" | grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard'
+            modinfo="$(go version -m "$bin")"
+            grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard' <<<"$modinfo"
+            grep -q $'build\tGOOS=linux' <<<"$modinfo"
+            grep -q $'build\tGOARCH='"$arch" <<<"$modinfo"
+          done
+          index_digest="$(tar -xOf upyard.oci.tar index.json | jq -er '
+            .manifests | select(length == 1) | .[0] |
+            select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest')"
+          platforms="$(tar -xOf upyard.oci.tar "blobs/${index_digest/:/\/}" | jq -er '
+            [.manifests[].platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(" ")')"
+          echo "OCI image platforms: $platforms"
+          [[ "$platforms" == "linux/amd64 linux/arm64" ]]
+          if ! command -v skopeo >/dev/null; then
+            apt-get download skopeo
+            dpkg-deb -x skopeo_*.deb "$RUNNER_TEMP/skopeo"
+            export PATH="$RUNNER_TEMP/skopeo/usr/bin:$PATH"
+          fi
+          for arch in amd64 arm64; do
+            tag="upyard:publish-$arch"
+            skopeo --override-os linux --override-arch "$arch" copy oci-archive:upyard.oci.tar "docker-archive:publish-image-$arch.tar:$tag"
+            docker load --input "publish-image-$arch.tar"
+            id=$(docker create --platform "linux/$arch" "$tag")
+            docker cp "$id:/usr/local/bin/upyard" "upyard-oci-$arch"
+            docker rm "$id"
+            info="$(file -b "upyard-oci-$arch")"
+            echo "linux/$arch OCI binary: $info"
+            grep -qi -- "${want[$arch]}" <<<"$info"
+            modinfo="$(go version -m "upyard-oci-$arch")"
+            grep -q $'path\tgithub.com/mackiefamilyco/upyard/cmd/upyard' <<<"$modinfo"
+            grep -q $'build\tGOOS=linux' <<<"$modinfo"
+            grep -q $'build\tGOARCH='"$arch" <<<"$modinfo"
           done
       - name: Publish the OCI index and sign by digest
         id: publish
@@ -171,8 +206,6 @@ jobs:
           IMAGE: ghcr.io/mackiefamilyco/upyard
         run: |
           set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" --name upyard-oci
-          gh run download "$GITHUB_RUN_ID" --name release-assets
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
