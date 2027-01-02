@@ -54,7 +54,9 @@ func TestDecideSetupStates(t *testing.T) {
 	}
 	// leftover store without config: refused
 	dir = secureDir(t)
-	os.WriteFile(filepath.Join(dir, "auth.json"), []byte("x"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := decideSetup(filepath.Join(dir, "config.json"), "", false); err == nil {
 		t.Fatal("setup over leftovers")
 	}
@@ -83,7 +85,9 @@ func TestDecideSetupOptInNeverTouchesOtherInstalls(t *testing.T) {
 	} {
 		dir := secureDir(t)
 		p := filepath.Join(dir, "config.json")
-		os.WriteFile(p, []byte("{"+cfg+"}"), 0o600)
+		if err := os.WriteFile(p, []byte("{"+cfg+"}"), 0o600); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		run, err := decideSetup(p, "", true)
 		if err != nil || run != nil {
 			t.Errorf("%s: %v %v", name, run, err)
@@ -92,14 +96,18 @@ func TestDecideSetupOptInNeverTouchesOtherInstalls(t *testing.T) {
 	// existing auth store: untouched
 	dir := secureDir(t)
 	p := writeAdoptConfig(t, dir, false)
-	os.WriteFile(filepath.Join(dir, "auth.json"), []byte("existing"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if run, err := decideSetup(p, "", true); err != nil || run != nil {
 		t.Fatalf("existing store: %v %v", run, err)
 	}
 	// store key without a store: refuse
 	dir = secureDir(t)
 	p = writeAdoptConfig(t, dir, true)
-	os.WriteFile(filepath.Join(dir, "store.key"), []byte("k"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "store.key"), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := decideSetup(p, "", true); err == nil {
 		t.Fatal("adopted over an orphan store key")
 	}
@@ -152,7 +160,10 @@ func TestAdoptInstallRollsBackOnFailure(t *testing.T) {
 	// a config that breaks after the files exist is rolled back too
 	dir = secureDir(t)
 	p = writeAdoptConfig(t, dir, true)
-	os.Remove(filepath.Join(dir, "kuma-1.key")) // loader will fail
+	// Removing the key file makes the config loader fail.
+	if err := os.Remove(filepath.Join(dir, "kuma-1.key")); err != nil {
+		t.Fatal(err)
+	}
 	if err := adoptInstall(p, "adopt-pw-demo-1", &bytes.Buffer{}); err == nil {
 		t.Fatal("expected loader failure")
 	}

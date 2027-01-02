@@ -119,7 +119,9 @@ func TestWebInstallNeverReopens(t *testing.T) {
 func TestWebInstallRefusesExistingAuthStoreOrCorruptConfig(t *testing.T) {
 	fastInitHash(t)
 	dir := secureDir(t)
-	os.WriteFile(filepath.Join(dir, "auth.json"), []byte("admin"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte("admin"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := webInstall(filepath.Join(dir, "config.json"), "", demoWebInput(), &bytes.Buffer{}); err == nil {
 		t.Fatal("overwrote existing auth store")
 	}
@@ -130,7 +132,9 @@ func TestWebInstallRefusesExistingAuthStoreOrCorruptConfig(t *testing.T) {
 		t.Fatal("config created")
 	}
 	dir2 := secureDir(t)
-	os.WriteFile(filepath.Join(dir2, "config.json"), []byte("{corrupt"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir2, "config.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := webInstall(filepath.Join(dir2, "config.json"), "", demoWebInput(), &bytes.Buffer{}); err == nil {
 		t.Fatal("setup over corrupt config")
 	}

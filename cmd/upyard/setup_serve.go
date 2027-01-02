@@ -350,7 +350,11 @@ func serveSetup(ctx context.Context, logger *slog.Logger, s setupRun, stderr io.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
-	_ = <-errCh
+	// Drain errCh so the serve goroutine can exit; anything but the expected
+	// shutdown error is worth a warning.
+	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Warn("setup server error during shutdown", slog.String("error", err.Error()))
+	}
 	return done, nil
 }
 
